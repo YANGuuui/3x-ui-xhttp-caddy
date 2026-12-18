@@ -31,7 +31,7 @@
 curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --auto
 ```
 
-**交互安装**可以选择协议、设置账号密码。可选问题按回车即可使用默认值。
+**交互安装**可以选择协议、决定是否启用 ECH、设置账号密码。可选问题按回车即可使用默认值。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash
@@ -59,6 +59,29 @@ bash -c 'set -e; if ! command -v curl >/dev/null || [[ ! -s /etc/ssl/certs/ca-ce
 3. 用外部网络分别测试各节点。本地 HTTPS 和端口检查不能确认云安全组已放行 UDP。
 
 初始信息保存在 `/opt/3x-caddy/access.txt`，权限为 `0600`，仅 root 可读。该文件含明文凭据，改密后不会自动更新。请妥善保存，避免将文件、终端截图或订阅链接上传到公开仓库。
+
+## DNS 检测和自动重试
+
+新安装先使用系统解析器查询两个域名。遇到空结果、内网地址或两个域名没有共同 IP 时，脚本最多尝试 **6 轮**，每轮之间等待 **10 秒**，查询耗时另计。
+
+从第 **3** 次连续失败开始，脚本还会向 Cloudflare 公共 DNS（`1.1.1.1`，通过 HTTPS）查询两个域名的 A 和 AAAA 记录。只有两者存在共同公网地址，且复核返回的所有地址都在本机网卡上时，才允许通过备用检查继续安装。脚本不会修改系统 DNS 或域名记录。NAT 服务器的网卡上可能没有对应公网地址，此时请等系统 DNS 正常解析后再试。
+
+DNS 检查失败不会触发 ECH。系统解析正常时，仍按两个域名具有共同公网 IP 的条件检查，需自行确认 IP 确实属于这台服务器。
+
+## 可选 ECH（实验功能）
+
+交互模式选择至少一个经 Caddy 转发的 TLS 节点后，会出现 ECH 开关。输入 `y` 开启，回车关闭。`--auto` 默认关闭。只填两个域名并启用 ECH 可执行以下命令。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --auto --ech
+```
+
+- **适用范围**为编号 1、4、5、6、7。Hysteria2、TUIC、Shadowsocks 的配置不变。仅选直连协议时，显式传入 `--ech` 会提示不支持。`--no-ech` 可跳过询问并保持关闭。
+- **可见信息**包括服务器 IP 和作为外层 SNI 的面板域名。仅当客户端成功协商 ECH 时，节点域名才会在握手中受到保护。DNS 查询仍可能暴露域名，ECH 不保证连接可用。
+- **客户端要求**为 TLS 1.3 和能导入 `ech` 参数的客户端。Caddy 管理密钥，3X-UI 通过订阅分发公开配置。无需 Cloudflare API 令牌、额外域名或 CDN。没有发布 DNS HTTPS 记录，因此普通浏览器不会自动启用 ECH。部分客户端可能忽略 `ech` 参数，连接成功不等于 ECH 已生效。
+- **密钥轮换**由 `tx-cert.timer` 每小时检查。Caddy 轮换密钥后，脚本以 `tx-panel` 的身份更新本次安装创建的 SQLite 主机记录，仅匹配仍保留旧配置的行。更新后会重启面板，可能短暂中断连接。建议客户端每天刷新订阅。单独保存的分享链接和 `access.txt` 不会跟随轮换，过期后请从面板重新导出。
+
+这些选项用于新安装。已有服务器请勿直接覆盖安装，`--resume` 会沿用初始选择。
 
 ## 协议选择
 
@@ -116,14 +139,15 @@ sudo cat /opt/3x-caddy/access.txt
 sudo systemctl status tx-panel tx-caddy
 sudo journalctl -u tx-panel -u tx-caddy -n 80 --no-pager
 
-# 仅当选择了 Hysteria2 或 TUIC 时使用
+# 选择了 Hysteria2、TUIC 或开启了 ECH 时使用
 sudo systemctl list-timers tx-cert.timer
 sudo systemctl start tx-cert.service
 ```
 
 | 现象 | 建议检查 |
 | --- | --- |
-| 域名解析检查失败 | 两个域名是否已有共同公网 IP，DNS 记录是否生效，CDN 代理是否关闭 |
+| 域名解析多次失败 | 检查 A、AAAA、CDN 代理及系统 DNS 缓存。备用解析只接受绑定在本机网卡上的公网地址。 |
+| ECH 节点在轮换后连接失败 | 刷新订阅，检查客户端 ECH 支持及 `sudo journalctl -u tx-cert.service -n 40`。 |
 | 端口冲突 | 用 `sudo ss -lntup` 查看占用，避免贸然停掉已有网站或 SSH 服务 |
 | 证书等待超时 | 检查 A、AAAA、CAA、服务器时间、TCP 80/443 和 `tx-caddy` 日志 |
 | 订阅可用但 UDP 节点超时 | 检查 UDP 8443/9443 的云安全组、本机防火墙、客户端网络和 DNS 直连 |
@@ -152,4 +176,6 @@ bash tests/test.sh
 bash tests/loopback.sh
 bash tests/loopback.sh all
 bash tests/loopback.sh 3
+# ECH 握手、密钥轮换和订阅更新测试，测试端需要 Go 1.23+，安装服务器无需 Go
+bash tests/loopback.sh all 1
 ```

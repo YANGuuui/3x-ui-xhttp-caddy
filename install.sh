@@ -20,6 +20,12 @@ tx_init() {
     TMP=''
     INSTALLING=0
     PREPARING=0
+    ECH=0
+    ECH_SET=0
+    ECH_LIST=''
+    ECH_IDS=''
+    DNS_MAX=6
+    DNS_DELAY=10
 }
 
 tx_die() { printf '错误：%s\n' "$*" >&2; exit 1; }
@@ -79,6 +85,29 @@ tx_ports() {
 
 tx_random() { openssl rand -hex "$1"; }
 
+tx_ech_choice() {
+    local ans
+    if [[ " ${KEYS[*]} " =~ \ [14567]\  ]]; then
+        if (( ! AUTO && ! ECH_SET )); then
+            while :; do
+                read -rp "开启 ECH？仅兼容客户端，外层可见域名为 $PANEL_HOST，需定期更新订阅 [y/N]：" ans
+                case ${ans,,} in
+                    y|yes) ECH=1; break ;;
+                    n|no|'') ECH=0; break ;;
+                    *) printf '请输入 y 或 n。\n' ;;
+                esac
+            done
+        fi
+    elif (( ECH )); then
+        tx_die 'ECH 需要至少选择一个通过 Caddy 的 TLS 节点（1、4、5、6 或 7）。'
+    fi
+    if ((ECH)); then
+        printf 'ECH 开启（实验功能）。外层 SNI 为 %s，使用 TLS 1.3，客户端需支持订阅中的 ech 参数。\n' "$PANEL_HOST"
+    else
+        printf 'ECH 关闭。\n'
+    fi
+}
+
 tx_questions() {
     local k confirm
     if [[ -z $PANEL_HOST || $AUTO == 0 ]]; then
@@ -101,6 +130,7 @@ tx_questions() {
         read -rp '选择协议（逗号分隔，all 全选，回车默认 1,2,3）：' SELECTION
     fi
     tx_select "$SELECTION"
+    tx_ech_choice
     printf '面板 %s   节点 %s\n' "$PANEL_HOST" "$NODE"
     for k in "${KEYS[@]}"; do printf '  + %s\n' "${LABEL[k]}"; done
     tx_ports
@@ -156,16 +186,68 @@ tx_check_clean() {
     done
 }
 
-tx_preflight() {
-    local a b p
-    a=$(getent ahosts "$PANEL_HOST" | awk '{print $1}' | sort -u) || tx_die '面板域名解析失败。'
-    b=$(getent ahosts "$NODE" | awk '{print $1}' | sort -u) || tx_die '节点域名解析失败。'
-    printf '面板解析 %s\n节点解析 %s\n' "$a" "$b"
-    [[ -n $(comm -12 <(printf '%s\n' "$a") <(printf '%s\n' "$b")) ]] ||
-        tx_die '两个域名没有共同 IP，请检查 DNS 并关闭 CDN 代理。'
-    if grep -Eiq '^(0\.|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|::1$|fe80:|f[cd][a-f0-9]{2}:)' <<< "$a"$'\n'"$b"; then
-        tx_die '发现内网或本机解析，请检查 DNS。'
+tx_resolve() {
+    timeout 6 getent ahosts "$1" | awk 'NF {print $1}' | sort -u
+}
+
+tx_public_dns() {
+    local type result
+    for type in A AAAA; do
+        result=$(curl -qfsS --noproxy '*' --resolve cloudflare-dns.com:443:1.1.1.1 \
+            --connect-timeout 3 --max-time 5 -H 'accept: application/dns-json' \
+            "https://cloudflare-dns.com/dns-query?name=$1&type=$type") || return 1
+        jq -r 'if .Status!=0 or .TC==true then error("DNS response unavailable")
+               else .Answer[]? | select(.type==1 or .type==28) | .data end' <<< "$result" || return 1
+    done
+}
+
+tx_local_ips() {
+    ip -j address show scope global | jq -r '.[].addr_info[]? | .local' | sort -u
+}
+
+tx_dns_pair() {
+    local a=$1 b=$2
+    [[ -n $a && -n $b ]] || return 1
+    if grep -Eiq '^(0\.|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|198\.1[89]\.|::1?$|fe[89ab][0-9a-f]:|f[cd][a-f0-9]{2}:)' <<< "$a"$'\n'"$b"; then
+        return 1
     fi
+    [[ -n $(comm -12 <(sort -u <<< "$a") <(sort -u <<< "$b")) ]]
+}
+
+tx_dns_check() {
+    local a b pa pb ips n addr valid
+    for ((n=1; n<=DNS_MAX; n++)); do
+        a=$(tx_resolve "$PANEL_HOST") || a=''
+        b=$(tx_resolve "$NODE") || b=''
+        printf 'DNS [%d/%d] %s → %s，%s → %s\n' "$n" "$DNS_MAX" "$PANEL_HOST" \
+            "${a:-未解析}" "$NODE" "${b:-未解析}"
+        if tx_dns_pair "$a" "$b"; then return 0; fi
+        if ((n>=3)); then
+            printf '连续解析异常，用 Cloudflare 公共 DNS 复核两个域名（不修改系统 DNS）…\n'
+            if pa=$(tx_public_dns "$PANEL_HOST" 2>/dev/null) &&
+               pb=$(tx_public_dns "$NODE" 2>/dev/null) &&
+               tx_dns_pair "$pa" "$pb" && ips=$(tx_local_ips); then
+                valid=1
+                while IFS= read -r addr; do
+                    grep -Fxq -- "$addr" <<< "$ips" || valid=0
+                done <<< "$pa"$'\n'"$pb"
+                if ((valid)); then
+                    printf '公共 DNS 确认两条记录均指向本机。系统缓存尚未更新，继续安装。\n'
+                    return 0
+                fi
+            fi
+        fi
+        if ((n<DNS_MAX)); then
+            printf '%d 秒后重试…\n' "$DNS_DELAY"
+            sleep "$DNS_DELAY"
+        fi
+    done
+    tx_die 'DNS 仍未通过。检查两个域名的 A / AAAA、灰云设置和缓存，生效后重跑安装命令。'
+}
+
+tx_preflight() {
+    local p
+    tx_dns_check
     for p in "${TCP[@]}" "${LOCAL_PORTS[@]}" 11111; do
         [[ -z $(ss -H -lnt "sport = :$p") ]] || tx_die "TCP $p 已被占用。"
     done
@@ -207,8 +289,9 @@ tx_packages() {
 
 tx_caddyfile() {
     local k path upstream
+    printf '{\n'
+    if ((ECH)); then printf '    ech %s\n' "$PANEL_HOST"; fi
     cat <<'GLOBAL'
-{
     admin off
     servers {
         protocols h1 h2
@@ -273,12 +356,13 @@ tx_inbound() {
 tx_host() {
     local k=$1 id=$2
     jq -cn --arg label "${LABEL[k]}" --arg name "$NODE" --argjson id "$id" \
-        --argjson port "${PORT[k]}" --arg net "${NET[k]}" '
+        --argjson port "${PORT[k]}" --arg net "${NET[k]}" --arg ech "$ECH_LIST" '
         {inboundIds:[$id],hosts:[$name],remark:$label,port:$port,security:"same"}
         | if ($net=="ws" or $net=="xhttp" or $net=="grpc") then
             . + {security:"tls",sni:$name,hostHeader:$name,port:443,
                  alpn:[(if $net=="ws" then "http/1.1" else "h2" end)]}
-          else . end'
+          else . end
+        | if .security=="tls" and $ech!="" then .echConfigList=$ech else . end'
 }
 
 tx_client() {
@@ -320,7 +404,8 @@ tx_login() {
 }
 
 tx_configure() {
-    local bind=$1 k id ids=''
+    local bind=$1 k id ids='' host_id
+    ECH_IDS=''
     tx_login
     for k in "${KEYS[@]}"; do
         printf '创建 %s\n' "${LABEL[k]}"
@@ -328,6 +413,10 @@ tx_configure() {
         id=$(jq -er '.obj.id | select(type=="number" and .>0)' "$TMP/response")
         ids+="${ids:+,}$id"
         tx_host "$k" "$id" | tx_api panel/api/hosts/add
+        if ((ECH)) && [[ $k == [14567] ]]; then
+            host_id=$(jq -er '.obj[0].id | select(type=="number" and .>0)' "$TMP/response")
+            ECH_IDS+="${ECH_IDS:+,}$host_id"
+        fi
     done
     tx_client "[$ids]" | tx_api panel/api/clients/add
 }
@@ -490,6 +579,69 @@ tx_sync() {
 }
 
 
+# Caddy stores one ECHConfig per key. Xray expects a length-prefixed
+# ECHConfigList. Read only the current public config as the Caddy user.
+tx_as() {
+    local user=$1
+    shift
+    runuser -u "$user" -- "$@"
+}
+
+tx_ech_read() {
+    local root=$1 size header
+    tx_as "$EDGE" /bin/bash -c '
+        set -eu
+        for file in "$1"/*/config.bin; do
+            [[ -f $file && ! -L $file ]] || continue
+            jq -e "(.replaced == null) and (.created != null)" "${file%/*}/meta.json" >/dev/null || continue
+            grep -aqF -- "$2" "$file" || continue
+            head -c 4097 "$file"
+            exit 0
+        done
+        exit 1
+    ' bash "$root" "$PANEL_HOST" > "$TMP/ech.bin" || tx_die '无法读取 Caddy 的 ECH 公开配置。'
+    size=$(wc -c < "$TMP/ech.bin")
+    header=$(od -An -N4 -tx1 "$TMP/ech.bin" | tr -d '[:space:]')
+    ((size>40 && size<=4096)) && [[ $header == "fe0d$(printf '%04x' "$((size-4))")" ]] ||
+        tx_die 'ECH 配置格式错误，请检查 Caddy 版本。'
+    ECH_LIST=$({ printf '%b' "$(printf '\\x%02x\\x%02x' "$((size/256))" "$((size%256))")"; cat "$TMP/ech.bin"; } | base64 -w0)
+}
+
+tx_ech_refresh() {
+    local db=$1 ids=$2 old=$3 new=$4 count
+    [[ $ids =~ ^[0-9]+(,[0-9]+)*$ && $old =~ ^[A-Za-z0-9+/]+=*$ && $new =~ ^[A-Za-z0-9+/]+=*$ ]] ||
+        tx_die 'ECH 同步参数无效。'
+    tx_domain "$NODE" || tx_die 'ECH 节点域名无效。'
+    [[ $old != "$new" ]] || return 0
+    # Restrict rotation to our own host rows. Never overwrite a manual edit.
+    count=$(tx_as "$PANEL" sqlite3 -bail "$db" <<SQL
+.timeout 5000
+BEGIN IMMEDIATE;
+UPDATE hosts SET ech_config_list='$new'
+ WHERE id IN ($ids) AND address='$NODE' AND port=443 AND ech_config_list='$old';
+SELECT count(*) FROM hosts WHERE id IN ($ids) AND address='$NODE' AND port=443 AND ech_config_list='$new';
+COMMIT;
+SQL
+    )
+    [[ $count =~ ^[1-9][0-9]*$ ]] || tx_die '未找到可更新的 ECH 主机记录，请检查面板中的手动改动。'
+}
+
+tx_renew() {
+    local job ids old
+    if [[ -f $BASE/uses-node-cert ]]; then tx_sync renew; fi
+    [[ -f $BASE/ech-state ]] || return 0
+    IFS=' ' read -r PANEL_HOST job ids old < "$BASE/ech-state"
+    tx_domain "$PANEL_HOST" || tx_die 'ECH 外层域名记录损坏。'
+    [[ $job =~ ^setup-[0-9a-f]{12}$ ]] || tx_die 'ECH 数据库目录无效。'
+    tx_ech_read "$STATE/$EDGE/caddy/ech/configs"
+    if [[ $old != "$ECH_LIST" ]]; then
+        tx_ech_refresh "$STATE/$PANEL/$job/x-ui.db" "$ids" "$old" "$ECH_LIST"
+        systemctl try-restart "$PANEL"
+        printf '%s %s %s %s\n' "$PANEL_HOST" "$job" "$ids" "$ECH_LIST" > "$BASE/ech-state.new"
+        mv -f "$BASE/ech-state.new" "$BASE/ech-state"
+    fi
+}
+
 tx_save() {
     local k
     ADMIN_PATH=$(tx_random 12)
@@ -498,12 +650,15 @@ tx_save() {
     {
         printf '%s\n' "$PANEL_HOST" "$NODE" "${KEYS[*]}" "$LOGIN" "$PASS" "$ADMIN_PATH" "$SUB_PATH" "$SUB_ID"
         for k in {1..8}; do printf 'p%s\n' "$(tx_random 10)"; done
+        printf '%s\n' "$ECH"
     } > "$TMP/release/pending"
     printf '%s\n' "$NODE" > "$TMP/release/node"
     # A piped installation has no source file. Save functions only, never the shell environment.
     {
         printf '%s\n' '#!/usr/bin/env bash'
         declare -f tx_init tx_die tx_cleanup tx_domain tx_select tx_ports tx_random tx_questions \
+            tx_ech_choice tx_resolve tx_public_dns tx_local_ips tx_dns_pair tx_dns_check \
+            tx_as tx_ech_read tx_ech_refresh tx_renew \
             tx_deps tx_check_clean tx_preflight tx_download tx_packages tx_caddyfile tx_inbound \
             tx_host tx_client tx_api tx_login tx_configure tx_seed tx_unit tx_services tx_timer \
             tx_https tx_sync tx_save tx_load tx_activate tx_start_panel tx_listening tx_validate \
@@ -520,7 +675,9 @@ tx_load() {
     local -a values
     local k
     mapfile -t values < "$BASE/pending"
-    [[ ${#values[@]} == 16 ]] || tx_die '未完成安装的状态文件已损坏。'
+    ((${#values[@]} == 16 || ${#values[@]} == 17)) || tx_die '未完成安装的状态文件已损坏。'
+    ECH=${values[16]:-0}
+    [[ $ECH == 0 || $ECH == 1 ]] || tx_die 'ECH 安装选项无效。'
     PANEL_HOST=${values[0]} NODE=${values[1]} LOGIN=${values[3]} PASS=${values[4]}
     ADMIN_PATH=${values[5]} SUB_PATH=${values[6]} SUB_ID=${values[7]}
     if ! tx_domain "$PANEL_HOST" || ! tx_domain "$NODE"; then tx_die '记录的域名无效。'; fi
@@ -558,6 +715,9 @@ tx_start_panel() {
     systemctl start "$PANEL"
     # Direct listeners use the system wildcard. HTTP transports stay on loopback.
     tx_configure ''
+    if ((ECH)); then
+        printf '%s %s %s %s\n' "$PANEL_HOST" "$job" "$ECH_IDS" "$ECH_LIST" > "$BASE/ech-state"
+    fi
     systemctl restart "$PANEL"
     touch "$BASE/configured"
     PREPARING=0
@@ -575,7 +735,8 @@ tx_listening() {
 }
 
 tx_validate() {
-    local k scheme line json net address match
+    local k scheme line json net address match encoded=''
+    if ((ECH)); then encoded=$(jq -rn --arg value "$ECH_LIST" '$value|@uri'); fi
     local -a links
     base64 -d < "$TMP/body" > "$TMP/links"
     mapfile -t links < "$TMP/links"
@@ -597,11 +758,13 @@ tx_validate() {
                     json=$(printf '%s' "$address" | base64 -d)
                     jq -e --arg name "$NODE" --arg path "/${ROUTE[k]}" \
                        '.add==$name and (.port|tonumber)==443 and .tls=="tls" and .net=="ws" and .path==$path' \
-                       <<< "$json" >/dev/null || continue ;;
+                       <<< "$json" >/dev/null || continue
+                    if ((ECH)); then jq -e --arg v "$ECH_LIST" '.ech==$v' <<< "$json" >/dev/null || continue; fi ;;
                 *)
                     [[ $line == "$scheme://"*@"$NODE:443?"* && $line == *"type=$net"* &&
                        $line == *'security=tls'* && $line == *"sni=$NODE"* &&
-                       $line == *"${ROUTE[k]}"* ]] || continue ;;
+                       $line == *"${ROUTE[k]}"* ]] || continue
+                    if ((ECH)); then [[ $line == *"ech=$encoded"* ]] || continue; fi ;;
             esac
             match=1
             break
@@ -624,7 +787,8 @@ tx_deploy() {
             ((SECONDS < deadline)) || tx_die '证书未就绪，检查 DNS、80/443 和 tx-caddy 日志。'
             sleep 3
         done
-        if ((CERT)); then tx_sync initial; fi
+        if ((CERT)); then touch "$BASE/uses-node-cert"; tx_sync initial; fi
+        if ((ECH)); then tx_ech_read "$STATE/$EDGE/caddy/ech/configs"; fi
         tx_start_panel
     fi
     systemctl enable --now "$PANEL" "$EDGE"
@@ -635,8 +799,10 @@ tx_deploy() {
         ((SECONDS < deadline)) || tx_die '端口、面板或订阅未就绪，请检查服务日志。'
         sleep 2
     done
+    if ((ECH)); then tx_ech_read "$STATE/$EDGE/caddy/ech/configs"; fi
     tx_validate
-    if ((CERT)); then tx_timer; fi
+    if ((CERT || ECH)); then tx_timer; fi
+    if ((ECH)); then printf '已向 TLS 节点链接写入 ECH 公开配置。请定期刷新订阅，并核实客户端支持 ECH。\n'; fi
     {
         printf '面板 https://%s/%s/\n账号 %s\n密码 %s\n' "$PANEL_HOST" "$ADMIN_PATH" "$LOGIN" "$PASS"
         printf '订阅 https://%s/%s/%s\n\n' "$NODE" "$SUB_PATH" "$SUB_ID"
@@ -659,13 +825,15 @@ tx_main() {
     while (($#)); do
         case $1 in
             --auto) AUTO=1 ;;
+            --ech) ECH=1; ECH_SET=1 ;;
+            --no-ech) ECH=0; ECH_SET=1 ;;
             --plan) MODE=plan ;;
             --domains) (($# >= 3)) || tx_die '缺少域名。'; PANEL_HOST=$2; NODE=$3; shift 2 ;;
             --protocols) (($# >= 2)) || tx_die '缺少协议编号。'; SELECTION=$2; shift ;;
             --resume) MODE=resume ;;
             --sync-cert) MODE=sync ;;
             --help|-h)
-                printf '%s\n' 'bash install.sh [--auto] [--domains PANEL NODE] [--protocols 1,2,3|all] [--plan]' \
+                printf '%s\n' 'bash install.sh [--auto] [--domains PANEL NODE] [--protocols 1,2,3|all] [--ech|--no-ech] [--plan]' \
                     'bash /opt/3x-caddy/install.sh --resume'
                 return 0 ;;
             *) tx_die "不支持的参数 $1" ;;
@@ -690,7 +858,7 @@ tx_main() {
     if [[ $MODE == sync ]]; then
         TMP=$(mktemp -d /run/tx-setup.XXXXXXXXXX)
         read -r NODE < "$BASE/node"
-        tx_sync renew
+        tx_renew
         return 0
     fi
     [[ -d /opt ]] || install -d -m755 /opt

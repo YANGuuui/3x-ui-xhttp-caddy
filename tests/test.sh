@@ -16,6 +16,45 @@ tx_select ''
 tx_select '1 1,2，3'
 [[ ${KEYS[*]} == '1 2 3' ]]
 PANEL_HOST=panel.example.com NODE=node.example.com
+(
+    DNS_DELAY=0
+    AUTO=1
+    tx_ech_choice
+    [[ $ECH == 0 ]]
+    tx_ech_choice <<< 'y' # --auto never reads optional answers
+    [[ $ECH == 0 ]]
+    AUTO=0
+    tx_ech_choice <<< 'y'
+    [[ $ECH == 1 ]]
+    tx_select '2,3,8'
+    if (tx_ech_choice) 2>/dev/null; then exit 1; fi
+    tx_resolve() { if (( n<2 )); then return 1; fi; echo 11.22.33.44; }
+    tx_public_dns() { return 1; }
+    tx_dns_check > /dev/null
+    DNS_MAX=3
+    tx_resolve() { return 1; }
+    tx_public_dns() { ((n>=3)) || return 1; echo 11.22.33.44; }
+    tx_local_ips() { echo 11.22.33.44; }
+    tx_dns_check > /dev/null
+    tx_local_ips() { echo 11.22.33.45; }
+    if (tx_dns_check) >/dev/null 2>&1; then exit 1; fi
+    tx_public_dns() { echo 127.0.0.1; }
+    tx_local_ips() { echo 127.0.0.1; }
+    if (tx_dns_check) >/dev/null 2>&1; then exit 1; fi
+    if tx_dns_pair 11.22.33.44 11.22.33.45; then exit 1; fi
+    if tx_dns_pair '' ''; then exit 1; fi
+)
+(
+    curl() {
+        if [[ ${!#} == *type=AAAA ]]; then printf '%s\n' '{"Status":0}'; else
+            printf '%s\n' '{"Status":0,"Answer":[{"type":1,"data":"11.22.33.44"}]}'
+        fi
+    }
+    [[ $(tx_public_dns "$NODE" | tr -d '\r') == 11.22.33.44 ]]
+    curl() { echo '{"Status":3}'; }
+    if tx_public_dns "$NODE" 2>/dev/null; then exit 1; fi
+)
+echo 'DNS retries, independent resolver and ECH selection OK'
 LOGIN=demo PASS='test!password$23'
 TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
@@ -25,6 +64,8 @@ tx_save
 tx_load
 bash -n "$BASE/install.sh"
 bash "$BASE/install.sh" --plan --auto --domains "$PANEL_HOST" "$NODE" >/dev/null
+bash "$BASE/install.sh" --plan --auto --ech --domains "$PANEL_HOST" "$NODE" >/dev/null
+if bash "$BASE/install.sh" --plan --auto --ech --protocols 2,3 --domains "$PANEL_HOST" "$NODE" >/dev/null 2>&1; then exit 1; fi
 bash -s -- --plan --auto --domains "$PANEL_HOST" "$NODE" < install.sh >/dev/null
 if grep -Fq "$PASS" "$BASE/install.sh"; then exit 1; fi
 TLS=$TMP

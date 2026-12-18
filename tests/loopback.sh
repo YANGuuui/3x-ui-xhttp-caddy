@@ -6,6 +6,10 @@ cd "$(dirname "$0")/.."
 # shellcheck source=install.sh
 source ./install.sh
 tx_init
+repo=$PWD
+ECH=${2:-0}
+# Test processes already run under an unprivileged account.
+tx_as() { shift; "$@"; }
 TMP=$(mktemp -d)
 BASE=$TMP/installed
 TLS=$TMP
@@ -21,7 +25,9 @@ LOGIN=demo PASS=$(tx_random 18)
 tx_select "${1:-1,2,3}"
 tx_packages
 tx_save
+ECH=0
 tx_load
+[[ $ECH == "${2:-0}" ]]
 openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
     -keyout "$TLS/node.key" -out "$TLS/node.crt" -days 1 -subj "/CN=$NODE" \
     -addext "subjectAltName=DNS:$NODE,DNS:$PANEL_HOST"
@@ -31,6 +37,25 @@ tx_seed "$TMP"
 export XUI_DB_FOLDER=$TMP XUI_BIN_FOLDER=$TMP/bin XUI_LOG_FOLDER=$TMP
 export XDG_DATA_HOME=$TMP XDG_CONFIG_HOME=$TMP
 cd "$TMP"
+tx_caddyfile live | sed -e 's/admin off/admin off\n    auto_https off/' \
+    -e 's/\.com {/.com:36443 {\n    bind 127.0.0.1\n    tls node.crt node.key/' > Caddyfile
+start_caddy() {
+    "$BASE/caddy" run --config Caddyfile >>caddy.log 2>&1 &
+    edge=$!
+    curl -q --noproxy '*' --cacert node.crt --resolve "$NODE:36443:$LOOP" --retry 5 --retry-connrefused \
+        -sS "https://$NODE:36443/" -o /dev/null
+    if ((ECH)); then
+        tx_ech_read "$TMP/caddy/ech/configs"
+        go run "$repo/tests/ech.go" "$ECH_LIST"
+    fi
+}
+verify_sub() {
+    tx_login
+    curl -q --noproxy '*' --cacert node.crt --resolve "$NODE:36443:$LOOP" --retry 5 --retry-connrefused \
+        -fsS "https://$NODE:36443/$SUB_PATH/$SUB_ID" -A 'v2rayN/7.0' > body
+    tx_validate
+}
+start_caddy
 "$BASE/x-ui" >panel.log 2>&1 &
 pid=$!
 tx_configure "$LOOP"
@@ -38,12 +63,24 @@ kill "$pid"
 wait "$pid" || true
 "$BASE/x-ui" >>panel.log 2>&1 &
 pid=$!
-tx_caddyfile live | sed -e 's/admin off/admin off\n    auto_https off/' \
-    -e 's/\.com {/.com:36443 {\n    bind 127.0.0.1\n    tls node.crt node.key/' > Caddyfile
-"$BASE/caddy" run --config Caddyfile >caddy.log 2>&1 &
-edge=$!
-tx_login
-curl -q --noproxy '*' --cacert node.crt --resolve "$NODE:36443:$LOOP" --retry 6 --retry-connrefused \
-    -fsS "https://$NODE:36443/$SUB_PATH/$SUB_ID" -A 'v2rayN/7.0' > body
-tx_validate
+verify_sub
+if ((ECH)); then
+    old=$ECH_LIST
+    kill "$edge"
+    wait "$edge" || true
+    edge=''
+    for meta in caddy/ech/configs/*/meta.json; do
+        jq '.created="2020-01-01T00:00:00Z"' "$meta" > meta.new
+        mv meta.new "$meta"
+    done
+    start_caddy
+    [[ $old != "$ECH_LIST" ]]
+    tx_ech_refresh "$TMP/x-ui.db" "$ECH_IDS" "$old" "$ECH_LIST"
+    kill "$pid"
+    wait "$pid" || true
+    "$BASE/x-ui" >>panel.log 2>&1 &
+    pid=$!
+    verify_sub
+    echo 'ECH rotation and refreshed subscription OK'
+fi
 echo 'HTTPS subscription OK'
