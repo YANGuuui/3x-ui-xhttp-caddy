@@ -35,7 +35,8 @@ mkdir "$TMP/bin"
 ln -s "$BASE"/xray-linux-* "$BASE"/*.dat "$TMP/bin/"
 tx_seed "$TMP"
 export XUI_DB_FOLDER=$TMP XUI_BIN_FOLDER=$TMP/bin XUI_LOG_FOLDER=$TMP
-export XDG_DATA_HOME=$TMP XDG_CONFIG_HOME=$TMP
+# The extracted executable occupies $TMP/caddy. Keep storage separate as in systemd.
+export XDG_DATA_HOME=$TMP/data XDG_CONFIG_HOME=$TMP/config
 cd "$TMP"
 tx_caddyfile live | sed -e 's/admin off/admin off\n    auto_https off/' \
     -e 's/\.com {/.com:36443 {\n    bind 127.0.0.1\n    tls node.crt node.key/' > Caddyfile
@@ -54,7 +55,7 @@ start_caddy() {
         exit 1
     fi
     if ((ECH)); then
-        tx_ech_read "$TMP/caddy/ech/configs"
+        tx_ech_read "$XDG_DATA_HOME/caddy/ech/configs"
         go run "$repo/tests/ech.go" "$ECH_LIST"
     fi
 }
@@ -78,7 +79,7 @@ if ((ECH)); then
     kill "$edge"
     wait "$edge" || true
     edge=''
-    for meta in caddy/ech/configs/*/meta.json; do
+    for meta in "$XDG_DATA_HOME"/caddy/ech/configs/*/meta.json; do
         jq '.created="2020-01-01T00:00:00Z"' "$meta" > meta.new
         mv meta.new "$meta"
     done
