@@ -260,7 +260,7 @@ tx_questions() {
 
 # Read release metadata as data. ID_LIKE alone does not prove compatibility.
 tx_platform() {
-    local etc=${1:-/etc} file key value id='' ver='' name='' os
+    local etc=$1 file key value id='' ver='' name='' os
     file=$etc/os-release
     [[ -r $file ]] || file=$etc/../usr/lib/os-release
     [[ -r $file ]] || tx_die '找不到 os-release。'
@@ -310,7 +310,7 @@ tx_manager() {
 }
 
 tx_machine() {
-    local machine=${1:-$(uname -m)}
+    local machine=$1
     case $machine in
         x86_64) ARCH=amd64 ;;
         aarch64|arm64) ARCH=arm64 ;;
@@ -387,8 +387,8 @@ tx_firewall() {
 }
 
 tx_detect() {
-    tx_platform
-    tx_machine
+    tx_platform /etc
+    tx_machine "$(uname -m)"
     tx_manager
     printf '系统 %s · 架构 %s · 包管理器 %s\n' "$PLATFORM" "$ARCH" "$PM"
     if [[ -d /run/systemd/system ]]; then printf 'systemd 正在运行。\n'; else printf '未发现运行中的 systemd，无法部署服务。\n'; fi
@@ -551,7 +551,7 @@ tx_download() {
 
 tx_packages() {
     local arch xhash chash p
-    tx_machine
+    tx_machine "$(uname -m)"
     arch=$ARCH
     case $arch in
         amd64)
@@ -640,11 +640,11 @@ tx_inbound() {
         pass=$(tx_reality_keys) || tx_die '生成 REALITY 密钥失败。'
         pass+=$'\n'$(tx_random 8)
     fi
-    printf '%s\n' "$pass" | jq -Rcn --arg k "$k" --arg label "${LABEL[k]}" \
+    printf '%s\n' "$pass" | jq -Rcn --arg k "$k" --arg title "${LABEL[k]}" \
         --arg proto "${PROTO[k]}" --arg net "${NET[k]}" --argjson port "${PORT[k]}" \
         --arg bind "$bind" --arg node "$NODE" --arg path "${ROUTE[k]-}" --arg tls "$TLS" --arg target "$REALITY_TARGET" '
       input as $pass |
-      {enable:true,expiryTime:0,total:0,remark:$label,protocol:$proto,port:$port,
+      {enable:true,expiryTime:0,total:0,remark:$title,protocol:$proto,port:$port,
        tag:("in-"+$k),sniffing:{enabled:false},listen:$bind,
        settings:{clients:[]},streamSettings:{network:$net,security:"none"}}
       | if $proto=="vless" then .settings.decryption="none" else . end
@@ -673,9 +673,9 @@ tx_inbound() {
 
 tx_host() {
     local k=$1 id=$2
-    jq -cn --arg label "${LABEL[k]}" --arg name "$NODE" --argjson id "$id" \
+    jq -cn --arg title "${LABEL[k]}" --arg name "$NODE" --argjson id "$id" \
         --argjson port "${PORT[k]}" --arg net "${NET[k]}" --arg ech "$ECH_LIST" '
-        {inboundIds:[$id],hosts:[$name],remark:$label,port:$port,security:"same"}
+        {inboundIds:[$id],hosts:[$name],remark:$title,port:$port,security:"same"}
         | if ($net=="ws" or $net=="xhttp" or $net=="grpc") then
             . + {security:"tls",sni:$name,hostHeader:$name,port:443,
                  alpn:[(if $net=="ws" then "http/1.1" else "h2" end)]}

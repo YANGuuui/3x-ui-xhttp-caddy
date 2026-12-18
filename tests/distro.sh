@@ -7,6 +7,7 @@ tx_init
 export LC_ALL=C
 tx_detect
 [[ $FAMILY == "$1" ]]
+if [[ -f /etc/armbian-release ]]; then [[ ${PLATFORM,,} == armbian* ]]; fi
 # Only the disposable Arch CI image gets a full update. Hosts use their existing sync DB.
 if [[ $FAMILY == arch ]]; then pacman -Syu --noconfirm </dev/null; fi
 tx_deps

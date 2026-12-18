@@ -26,12 +26,16 @@ jobs:
           - { image: 'fedora:latest', family: rpm }
           - { image: 'archlinux:base', family: arch }
           - { image: 'debian:12', family: apt, runner: ubuntu-24.04-arm }
+          - { image: 'tx-armbian:ci', family: apt, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
     timeout-minutes: 14
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Extract Armbian ARM64 userspace
+        if: matrix.image == 'tx-armbian:ci'
+        run: bash tests/armbian.sh
       - name: Install packages and test local HTTPS in a clean distribution
         run: |
           docker run --rm -v "$PWD:/src:ro" -w /src "${{ matrix.image }}" bash tests/distro.sh "${{ matrix.family }}"
