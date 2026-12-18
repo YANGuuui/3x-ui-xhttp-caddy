@@ -2,7 +2,7 @@
 
 [![Linux 测试](https://github.com/YANGuuui/3x-ui-xhttp-caddy/actions/workflows/test.yml/badge.svg)](https://github.com/YANGuuui/3x-ui-xhttp-caddy/actions/workflows/test.yml)
 
-准备两个指向同一台 VPS 的域名，运行一条命令，即可安装 3X-UI 和 Caddy。默认创建 **VLESS + XHTTP + TLS、Hysteria2、TUIC v5** 三个节点，生成一条共享订阅和三条独立链接。也可以从[八种配置](#协议选择)中自由组合。
+准备两个指向同一台 VPS 的域名，运行一条命令，即可安装 3X-UI 和 Caddy。默认创建 **VLESS + XHTTP + TLS、Hysteria2、VLESS + REALITY + Vision** 三个节点，生成一条共享订阅和三条独立链接。也可以从[九种配置](#协议选择)中自由组合。
 
 适合全新的 Debian 或 Ubuntu 服务器。单文件 Bash 脚本通过 APT 自动安装依赖，无需 Python 或 Docker。
 
@@ -15,7 +15,7 @@
 | 系统 | 建议 Debian 12 / 13 或 Ubuntu 22.04 / 24.04，amd64 或 arm64，Bash 5+，systemd |
 | 面板域名 | 例如 `panel.example.com`，A 记录指向 VPS 公网 IPv4 |
 | 节点域名 | 例如 `node.example.com`，A 记录指向同一个公网 IPv4 |
-| 端口 | 默认在云安全组和本机防火墙放行 **TCP 80、443** 和 **UDP 8443、9443**，保留 SSH 端口 |
+| 端口 | 默认在云安全组和本机防火墙放行 **TCP 80、443、11443** 和 **UDP 8443**，保留 SSH 端口 |
 | 网络 | 服务器可访问 APT 软件源、GitHub Releases 和证书颁发机构 |
 
 使用 Cloudflare 时，两条记录都选 **仅 DNS（灰云）**。只有服务器的 IPv6 确实可达时才添加 AAAA 记录。Hysteria2 和 TUIC 需要客户端直接访问服务器的 UDP 端口。
@@ -76,7 +76,7 @@ DNS 检查失败不会触发 ECH。系统解析正常时，仍按两个域名具
 curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --auto --ech
 ```
 
-- **适用范围**为编号 1、4、5、6、7。Hysteria2、TUIC、Shadowsocks 的配置不变。仅选直连协议时，显式传入 `--ech` 会提示不支持。`--no-ech` 可跳过询问并保持关闭。
+- **适用范围**为编号 1、4、5、6、7。Hysteria2、TUIC、Shadowsocks 和 REALITY 的配置不变。仅选直连协议时，显式传入 `--ech` 会提示不支持。`--no-ech` 可跳过询问并保持关闭。
 - **可见信息**包括服务器 IP 和作为外层 SNI 的面板域名。仅当客户端成功协商 ECH 时，节点域名才会在握手中受到保护。DNS 查询仍可能暴露域名，ECH 不保证连接可用。
 - **客户端要求**为 TLS 1.3 和能导入 `ech` 参数的客户端。Caddy 管理密钥，3X-UI 通过订阅分发公开配置。无需 Cloudflare API 令牌、额外域名或 CDN。没有发布 DNS HTTPS 记录，因此普通浏览器不会自动启用 ECH。部分客户端可能忽略 `ech` 参数，连接成功不等于 ECH 已生效。
 - **密钥轮换**由 `tx-cert.timer` 每小时检查。Caddy 轮换密钥后，脚本以 `tx-panel` 的身份更新本次安装创建的 SQLite 主机记录，仅匹配仍保留旧配置的行。更新后会重启面板，可能短暂中断连接。建议客户端每天刷新订阅。单独保存的分享链接和 `access.txt` 不会跟随轮换，过期后请从面板重新导出。
@@ -85,18 +85,21 @@ curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/ins
 
 ## 协议选择
 
-在交互模式输入 `1,3,5` 可选择 XHTTP、TUIC 和 gRPC。输入 `all` 选择全部，回车使用 `1,2,3`。所有组合都需要 TCP 80 和 443。
+在交互模式输入 `1,3,5` 可选择 XHTTP、TUIC 和 gRPC。输入 `all` 选择全部，回车和 `--auto` 默认使用 `1,2,9`。如需旧组合，指定 `--protocols 1,2,3`。所有组合都需要 TCP 80 和 443。
 
 | 编号 | 配置 | 公网入口 | 默认 |
 | --- | --- | --- | --- |
 | 1 | VLESS + XHTTP + TLS | TCP 443，经 Caddy | ✓ |
 | 2 | Hysteria2 | UDP 8443，直连 | ✓ |
-| 3 | TUIC v5 | UDP 9443，直连 | ✓ |
+| 3 | TUIC v5 | UDP 9443，直连 | |
 | 4 | VLESS + WebSocket + TLS | TCP 443，经 Caddy | |
 | 5 | VLESS + gRPC + TLS | TCP 443，经 Caddy | |
 | 6 | Trojan + WebSocket + TLS | TCP 443，经 Caddy | |
 | 7 | VMess + WebSocket + TLS | TCP 443，经 Caddy | |
 | 8 | Shadowsocks，chacha20-ietf-poly1305 | TCP 和 UDP 10443，直连 | |
+| 9 | VLESS + REALITY + Vision | TCP 11443，直连 | ✓ |
+
+编号 9 由 Xray 独立监听 TCP 11443，TCP 443 继续由 Caddy 提供 HTTPS。脚本自动生成 X25519 密钥对和短 ID，使用节点域名作为 SNI，握手目标是本机 Caddy（`127.0.0.1:443`）。无需第三个域名。客户端需支持 [REALITY 和 XTLS Vision](https://github.com/XTLS/REALITY)。该配置会在握手中显示节点域名。
 
 编号 4–8 供已有客户端兼容使用，当前 Xray 可能显示弃用警告。所有选中的入站绑定同一客户端身份，可在面板中统一管理。
 
@@ -111,6 +114,7 @@ flowchart LR
     C -->|传输路径| X["Xray · XHTTP / WS / gRPC"]
     D["节点域名 · UDP"] -->|8443| H["Hysteria2"]
     D -->|9443| T["TUIC v5"]
+    R["节点域名 · TCP 11443"] --> V["Xray · REALITY + Vision"]
 ```
 
 面板、订阅和 HTTP 入站只监听回环地址。Caddy 负责签发和续签 HTTPS 证书。启用 Hysteria2 或 TUIC 时，`tx-cert.timer` 每小时核对节点证书，仅在证书变更时同步匹配的证书和私钥并重启 `tx-panel`，已有连接可能短暂中断。面板域名的私钥留在 Caddy。
@@ -150,6 +154,7 @@ sudo systemctl start tx-cert.service
 | ECH 节点在轮换后连接失败 | 刷新订阅，检查客户端 ECH 支持及 `sudo journalctl -u tx-cert.service -n 40`。 |
 | 端口冲突 | 用 `sudo ss -lntup` 查看占用，避免贸然停掉已有网站或 SSH 服务 |
 | 证书等待超时 | 检查 A、AAAA、CAA、服务器时间、TCP 80/443 和 `tx-caddy` 日志 |
+| REALITY 连接失败 | 检查 TCP 11443、节点域名直连和客户端的 REALITY、Vision 支持。仅开放 TCP 443 无法连接编号 9。 |
 | 订阅可用但 UDP 节点超时 | 检查 UDP 8443/9443 的云安全组、本机防火墙、客户端网络和 DNS 直连 |
 | 下载校验失败 | 检查网络和官方发布文件的 SHA-256，保留校验步骤 |
 
@@ -167,7 +172,7 @@ sudo bash /opt/3x-caddy/install.sh --resume
 
 安装器固定使用 [3X-UI v3.12.0](https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0) 和 [Caddy v2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9)，按 CPU 架构校验官方发布包的 SHA-256。安装器通过 CLI 初始化空数据库，写入 bcrypt 密码哈希及本机订阅配置，再调用面板 API 创建入站、外部地址和客户端。分享链接来自面板生成的订阅。
 
-[GitHub Actions](https://github.com/YANGuuui/3x-ui-xhttp-caddy/actions) 在 Ubuntu 上执行静态检查、255 种非空协议组合测试以及默认、全选、单独 TUIC 的本地 HTTPS 订阅测试。集成测试使用临时数据库和本地证书，只监听回环地址。公网证书签发、宿主机 systemd 服务和云防火墙仍需在实际 VPS 验证。
+[GitHub Actions](https://github.com/YANGuuui/3x-ui-xhttp-caddy/actions) 在 Ubuntu 上执行静态检查、511 种非空协议组合测试以及默认、全选、单独 TUIC、单独 REALITY 的本地 HTTPS 订阅测试。测试还会从订阅解析 REALITY 参数，使用生成的入站配置验证 Vision 的 HTTPS 传输。集成测试使用临时数据库和本地证书，只监听回环地址。公网证书签发、宿主机 systemd 服务和云防火墙仍需在实际 VPS 验证。
 
 ```bash
 bash -n install.sh
@@ -176,6 +181,7 @@ bash tests/test.sh
 bash tests/loopback.sh
 bash tests/loopback.sh all
 bash tests/loopback.sh 3
+bash tests/loopback.sh 9
 # ECH 握手、密钥轮换和订阅更新测试，测试端需要 Go 1.23+，安装服务器无需 Go
 bash tests/loopback.sh all 1
 ```

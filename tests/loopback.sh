@@ -13,8 +13,11 @@ tx_as() { shift; "$@"; }
 TMP=$(mktemp -d)
 BASE=$TMP/installed
 TLS=$TMP
-pid='' edge=''
+pid='' edge='' client='' server=''
 cleanup() {
+    for child in "$client" "$server"; do
+        if [[ -n $child ]]; then kill "$child" 2>/dev/null || true; wait "$child" || true; fi
+    done
     if [[ -n $edge ]]; then kill "$edge" 2>/dev/null || true; wait "$edge" || true; fi
     if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
     rm -rf -- "$TMP"
@@ -22,7 +25,8 @@ cleanup() {
 trap cleanup EXIT
 PANEL_HOST=panel.example.com NODE=node.example.com
 LOGIN=demo PASS=$(tx_random 18)
-tx_select "${1:-1,2,3}"
+REALITY_TARGET=$LOOP:36443
+tx_select "${1:-}"
 tx_packages
 tx_save
 ECH=0
@@ -65,6 +69,39 @@ verify_sub() {
         -fsS "https://$NODE:36443/$SUB_PATH/$SUB_ID" -A 'v2rayN/7.0' > body
     tx_validate
 }
+verify_reality() {
+    # The panel blocks private destinations. Run its generated inbound on a test
+    # port with a loopback-only destination, leaving the panel rules untouched.
+    local -a xray=("$BASE"/xray-linux-*)
+    local code
+    jq -e '
+        [.inbounds[] | select(.streamSettings.security=="reality")] |
+        select(length==1 and .[0].settings.clients[0].flow=="xtls-rprx-vision" and
+               .[0].listen=="127.0.0.1" and .[0].port==11443) |
+        {inbounds:[(.[0] | .port=36444)],outbounds:[{protocol:"freedom",
+            settings:{redirect:"127.0.0.1:36443"}}]}' bin/config.json >server.json
+    jq -Rn -e '
+        inputs | select(contains("security=reality")) |
+        capture("^vless://(?<id>[^@]+)@[^?]+[?](?<params>[^#]+)") |
+        (.params | split("&") | map(split("=") | {key:.[0],value:.[1]}) | from_entries) as $q |
+        {inbounds:[{listen:"127.0.0.1",port:36445,protocol:"socks",settings:{auth:"noauth"}}],
+         outbounds:[{protocol:"vless",settings:{vnext:[{address:"127.0.0.1",port:36444,
+             users:[{id:.id,encryption:$q.encryption,flow:$q.flow}]}]},
+             streamSettings:{network:$q.type,security:$q.security,realitySettings:{
+                 serverName:$q.sni,password:$q.pbk,shortId:$q.sid,fingerprint:$q.fp}}}]}' <links >client.json
+    "${xray[0]}" run -c server.json >server.log 2>&1 &
+    server=$!
+    "${xray[0]}" run -c client.json >client.log 2>&1 &
+    client=$!
+    for _ in {1..25}; do
+        code=$(curl -q --noproxy '' --socks5-hostname "$LOOP:36445" --cacert node.crt \
+            -s -m 4 -o /dev/null -w '%{http_code}' "https://$NODE:36443/" || :)
+        if [[ $code == 404 ]]; then echo 'REALITY Vision HTTPS transfer OK'; return 0; fi
+        sleep 0.3
+    done
+    echo 'REALITY Vision HTTPS transfer failed' >&2
+    return 1
+}
 start_caddy
 "$BASE/x-ui" >panel.log 2>&1 &
 pid=$!
@@ -74,6 +111,7 @@ wait "$pid" || true
 "$BASE/x-ui" >>panel.log 2>&1 &
 pid=$!
 verify_sub
+if [[ " ${KEYS[*]} " == *' 9 '* ]]; then verify_reality; fi
 if ((ECH)); then
     old=$ECH_LIST
     kill "$edge"

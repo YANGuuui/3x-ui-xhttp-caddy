@@ -12,10 +12,12 @@ tx_init() {
     LOOP=127.0.0.1
     WEB=32107
     SUB=32108
-    LABEL=('' VLESS-XHTTP-TLS Hysteria2 TUIC-v5 VLESS-WS-TLS VLESS-gRPC-TLS Trojan-WS-TLS VMess-WS-TLS Shadowsocks)
-    PROTO=('' vless hysteria tuic vless vless trojan vmess shadowsocks)
-    NET=('' xhttp hysteria tuic ws grpc ws ws tcp)
-    PORT=(0 32111 8443 9443 32114 32115 32116 32117 10443)
+    DEFAULT_PROTOCOLS=1,2,9
+    REALITY_TARGET=$LOOP:443
+    LABEL=('' VLESS-XHTTP-TLS Hysteria2 TUIC-v5 VLESS-WS-TLS VLESS-gRPC-TLS Trojan-WS-TLS VMess-WS-TLS Shadowsocks VLESS-REALITY-Vision)
+    PROTO=('' vless hysteria tuic vless vless trojan vmess shadowsocks vless)
+    NET=('' xhttp hysteria tuic ws grpc ws ws tcp tcp)
+    PORT=(0 32111 8443 9443 32114 32115 32116 32117 10443 11443)
     KEYS=()
     TMP=''
     INSTALLING=0
@@ -53,15 +55,15 @@ tx_domain() {
 }
 
 tx_select() {
-    local selection=${1:-1,2,3} k
+    local selection=${1:-$DEFAULT_PROTOCOLS} k
     local -a input
     selection=${selection//，/,}
-    [[ $selection != all ]] || selection=1,2,3,4,5,6,7,8
-    [[ $selection =~ ^[1-8,\ ]+$ ]] || tx_die '协议编号应在 1 到 8 之间。'
+    [[ $selection != all ]] || selection=1,2,3,4,5,6,7,8,9
+    [[ $selection =~ ^[1-9,\ ]+$ ]] || tx_die '协议编号应在 1 到 9 之间。'
     read -ra input <<< "${selection//,/ }"
     KEYS=()
     for k in "${input[@]}"; do
-        [[ $k =~ ^[1-8]$ ]] || tx_die '请用逗号或空格分隔协议编号。'
+        [[ $k =~ ^[1-9]$ ]] || tx_die '请用逗号或空格分隔协议编号。'
         if [[ " ${KEYS[*]} " != *" $k "* ]]; then KEYS+=("$k"); fi
     done
     ((${#KEYS[@]})) || tx_die '请选择至少一项。'
@@ -76,6 +78,7 @@ tx_ports() {
     for k in "${KEYS[@]}"; do
         case $k in
             2|3) UDP+=("${PORT[k]}"); CERT=1 ;;
+            9) TCP+=("${PORT[k]}") ;;
             8) TCP+=("${PORT[k]}"); UDP+=("${PORT[k]}") ;;
             *) LOCAL_PORTS+=("${PORT[k]}") ;;
         esac
@@ -126,8 +129,8 @@ tx_questions() {
     if ! tx_domain "$PANEL_HOST" || ! tx_domain "$NODE"; then tx_die '请输入两个纯域名，不含协议、端口或路径。'; fi
     [[ $PANEL_HOST != "$NODE" ]] || tx_die '两个域名必须不同。'
     if [[ -z $SELECTION && $AUTO == 0 ]]; then
-        for k in {1..8}; do printf '  %d. %s\n' "$k" "${LABEL[k]}"; done
-        read -rp '选择协议（逗号分隔，all 全选，回车默认 1,2,3）：' SELECTION
+        for k in {1..9}; do printf '  %d. %s\n' "$k" "${LABEL[k]}"; done
+        read -rp "选择协议（逗号分隔，all 全选，回车默认 $DEFAULT_PROTOCOLS）：" SELECTION
     fi
     tx_select "$SELECTION"
     tx_ech_choice
@@ -317,6 +320,7 @@ $NODE {
     }
 SITES
     for k in "${KEYS[@]}"; do
+        [[ ${NET[k]} != tcp ]] || continue
         path=/${ROUTE[k]}
         upstream=$LOOP:${PORT[k]}
         case ${NET[k]} in
@@ -328,12 +332,23 @@ SITES
 }
 
 
+tx_reality_keys() {
+    local -a xray=("$BASE"/xray-linux-*)
+    ((${#xray[@]} == 1)) || return 1
+    "${xray[0]}" x25519
+}
+
 tx_inbound() {
     local k=$1 bind=${2:-} pass=''
     if [[ $k == 8 ]]; then pass=$(tx_random 16); fi
+    # Keep the private key off argv. The pinned Xray emits PrivateKey and Password (PublicKey).
+    if [[ $k == 9 ]]; then
+        pass=$(tx_reality_keys) || tx_die '生成 REALITY 密钥失败。'
+        pass+=$'\n'$(tx_random 8)
+    fi
     printf '%s\n' "$pass" | jq -Rcn --arg k "$k" --arg label "${LABEL[k]}" \
         --arg proto "${PROTO[k]}" --arg net "${NET[k]}" --argjson port "${PORT[k]}" \
-        --arg bind "$bind" --arg node "$NODE" --arg path "${ROUTE[k]}" --arg tls "$TLS" '
+        --arg bind "$bind" --arg node "$NODE" --arg path "${ROUTE[k]-}" --arg tls "$TLS" --arg target "$REALITY_TARGET" '
       input as $pass |
       {enable:true,expiryTime:0,total:0,remark:$label,protocol:$proto,port:$port,
        tag:("in-"+$k),sniffing:{enabled:false},listen:$bind,
@@ -350,6 +365,15 @@ tx_inbound() {
         elif $net=="tuic" then .streamSettings={} |
           .settings.server={certificate:($tls+"/node.crt"),private_key:($tls+"/node.key"),
             sni:$node,congestion_control:"bbr",alpn:["h3"],udp_relay_mode:"native",zero_rtt_handshake:false}
+        elif $k=="9" then
+          ($pass | sub("^PrivateKey: *";"")) as $priv |
+          (input | sub("^Password \\(PublicKey\\): *";"")) as $pub |
+          (last(inputs)) as $sid |
+          if ([$priv,$pub] | all(test("^[A-Za-z0-9_-]{43}$"))) and ($sid|test("^[a-f0-9]{16}$")) then
+            .streamSettings += {security:"reality",tcpSettings:{header:{type:"none"}},
+              realitySettings:{show:false,target:$target,xver:0,serverNames:[$node],
+                privateKey:$priv,shortIds:[$sid],settings:{publicKey:$pub,fingerprint:"chrome",spiderX:"/"}}}
+          else error("Invalid REALITY key material") end
         else .settings += {method:"chacha20-ietf-poly1305",network:"tcp,udp",password:$pass} end'
 }
 
@@ -366,15 +390,17 @@ tx_host() {
 }
 
 tx_client() {
-    local uuid auth password email
+    local uuid auth password email flow=''
+    # 3X-UI filters the shared client's flow per inbound. Only #9 supports Vision.
+    if [[ " ${KEYS[*]} " == *' 9 '* ]]; then flow=xtls-rprx-vision; fi
     uuid=$(cat /proc/sys/kernel/random/uuid)
     auth=$(tx_random 18)
     password=$(tx_random 18)
     email=user-$(tx_random 5)
     printf '%s\n' "$uuid" "$auth" "$password" "$email" "$SUB_ID" |
-        jq -Rcn --argjson ids "$1" '
+        jq -Rcn --argjson ids "$1" --arg flow "$flow" '
         [inputs] as $v | {inboundIds:$ids,client:{id:$v[0],auth:$v[1],password:$v[2],
-        email:$v[3],subId:$v[4],enable:true,security:"auto",method:"chacha20-ietf-poly1305",flow:""}}'
+        email:$v[3],subId:$v[4],enable:true,security:"auto",method:"chacha20-ietf-poly1305",flow:$flow}}'
 }
 
 tx_api() {
@@ -649,6 +675,7 @@ tx_save() {
     SUB_ID=$(tx_random 16)
     {
         printf '%s\n' "$PANEL_HOST" "$NODE" "${KEYS[*]}" "$LOGIN" "$PASS" "$ADMIN_PATH" "$SUB_PATH" "$SUB_ID"
+        # Preserve the original pending-file layout. REALITY needs no HTTP route.
         for k in {1..8}; do printf 'p%s\n' "$(tx_random 10)"; done
         printf '%s\n' "$ECH"
     } > "$TMP/release/pending"
@@ -659,7 +686,7 @@ tx_save() {
         declare -f tx_init tx_die tx_cleanup tx_domain tx_select tx_ports tx_random tx_questions \
             tx_ech_choice tx_resolve tx_public_dns tx_local_ips tx_dns_pair tx_dns_check \
             tx_as tx_ech_read tx_ech_refresh tx_renew \
-            tx_deps tx_check_clean tx_preflight tx_download tx_packages tx_caddyfile tx_inbound \
+            tx_deps tx_check_clean tx_preflight tx_download tx_packages tx_caddyfile tx_reality_keys tx_inbound \
             tx_host tx_client tx_api tx_login tx_configure tx_seed tx_unit tx_services tx_timer \
             tx_https tx_sync tx_save tx_load tx_activate tx_start_panel tx_listening tx_validate \
             tx_deploy tx_main
@@ -735,7 +762,7 @@ tx_listening() {
 }
 
 tx_validate() {
-    local k scheme line json net address match encoded=''
+    local k scheme line json net address match params encoded=''
     if ((ECH)); then encoded=$(jq -rn --arg value "$ECH_LIST" '$value|@uri'); fi
     local -a links
     base64 -d < "$TMP/body" > "$TMP/links"
@@ -751,6 +778,14 @@ tx_validate() {
                 2) [[ $line == hysteria2://*@"$NODE:8443?"* ]] || continue ;;
                 3) [[ $line == tuic://*@"$NODE:9443?"* ]] || continue ;;
                 8) [[ $line == ss://*@"$NODE:10443"* ]] || continue ;;
+                9)
+                    [[ $line == vless://*@"$NODE:${PORT[k]}?"* ]] || continue
+                    params="&${line#*\?}"
+                    params="${params%%#*}&"
+                    [[ $params == *'&type=tcp&'* && $params == *'&security=reality&'* &&
+                       $params == *'&flow=xtls-rprx-vision&'* && $params == *"&sni=$NODE&"* &&
+                       $params == *'&fp=chrome&'* && $params != *'&ech='* &&
+                       $params =~ \&pbk=[A-Za-z0-9_-]{43}\& && $params =~ \&sid=[a-f0-9]{16}\& ]] || continue ;;
                 7)
                     [[ $line == vmess://* ]] || continue
                     address=${line#vmess://}
@@ -762,7 +797,7 @@ tx_validate() {
                     if ((ECH)); then jq -e --arg v "$ECH_LIST" '.ech==$v' <<< "$json" >/dev/null || continue; fi ;;
                 *)
                     [[ $line == "$scheme://"*@"$NODE:443?"* && $line == *"type=$net"* &&
-                       $line == *'security=tls'* && $line == *"sni=$NODE"* &&
+                       $line != *'flow=xtls-rprx-vision'* && $line == *'security=tls'* && $line == *"sni=$NODE"* &&
                        $line == *"${ROUTE[k]}"* ]] || continue
                     if ((ECH)); then [[ $line == *"ech=$encoded"* ]] || continue; fi ;;
             esac
@@ -833,7 +868,7 @@ tx_main() {
             --resume) MODE=resume ;;
             --sync-cert) MODE=sync ;;
             --help|-h)
-                printf '%s\n' 'bash install.sh [--auto] [--domains PANEL NODE] [--protocols 1,2,3|all] [--ech|--no-ech] [--plan]' \
+                printf '%s\n' "bash install.sh [--auto] [--domains PANEL NODE] [--protocols $DEFAULT_PROTOCOLS|all] [--ech|--no-ech] [--plan]" \
                     'bash /opt/3x-caddy/install.sh --resume'
                 return 0 ;;
             *) tx_die "不支持的参数 $1" ;;

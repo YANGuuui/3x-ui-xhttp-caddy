@@ -30,3 +30,4 @@ jobs:
           bash tests/loopback.sh
           bash tests/loopback.sh all
           bash tests/loopback.sh 3
+          bash tests/loopback.sh 9

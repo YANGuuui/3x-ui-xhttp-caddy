@@ -8,11 +8,15 @@ tx_domain panel.example.com
 for host in 'bad' '1.2.3.4' 'p..example.com' 'https://panel.test' 'p.example.com:443' 'a;touch.test'; do
     if tx_domain "$host"; then exit 1; fi
 done
-for invalid in 0 9 12 '2-4' 'all,1'; do
+for invalid in 0 10 12 '2-4' 'all,1'; do
     if (tx_select "$invalid") 2>/dev/null; then exit 1; fi
 done
 tx_select ''
-[[ ${KEYS[*]} == '1 2 3' ]]
+[[ ${KEYS[*]} == '1 2 9' ]]
+tx_ports >/dev/null
+[[ ${TCP[*]} == '80 443 11443' && ${UDP[*]} == '8443' ]]
+tx_select all
+[[ ${KEYS[*]} == '1 2 3 4 5 6 7 8 9' ]]
 tx_select '1 1,2，3'
 [[ ${KEYS[*]} == '1 2 3' ]]
 PANEL_HOST=panel.example.com NODE=node.example.com
@@ -26,7 +30,7 @@ PANEL_HOST=panel.example.com NODE=node.example.com
     AUTO=0
     tx_ech_choice <<< 'y'
     [[ $ECH == 1 ]]
-    tx_select '2,3,8'
+    tx_select '2,3,8,9'
     if (tx_ech_choice) 2>/dev/null; then exit 1; fi
     tx_resolve() { if (( n<2 )); then return 1; fi; echo 11.22.33.44; }
     tx_public_dns() { return 1; }
@@ -69,13 +73,19 @@ if bash "$BASE/install.sh" --plan --auto --ech --protocols 2,3 --domains "$PANEL
 bash -s -- --plan --auto --domains "$PANEL_HOST" "$NODE" < install.sh >/dev/null
 if grep -Fq "$PASS" "$BASE/install.sh"; then exit 1; fi
 TLS=$TMP
-for k in {1..8}; do
+# Dummy key material for the offline tests. The integration test runs Xray.
+tx_reality_keys() {
+    printf 'PrivateKey: %043d\nPassword (PublicKey): %043d\nHash32: unused\n' 1 2
+}
+tx_inbound 9 | jq -e '.streamSettings | .security=="reality" and .network=="tcp" and
+    .realitySettings.target=="127.0.0.1:443" and .realitySettings.serverNames==["node.example.com"]' >/dev/null
+for k in {1..9}; do
     tx_inbound "$k" | jq -e --argjson port "${PORT[k]}" '.port==$port and .enable' >/dev/null
     tx_host "$k" "$k" | jq -e --arg name "$NODE" '.hosts==[$name]' >/dev/null
 done
-for ((mask=1;mask<256;mask++)); do
+for ((mask=1;mask<512;mask++)); do
     selection=''
-    for k in {1..8}; do
+    for k in {1..9}; do
         if ((mask & (1 << (k-1)))); then selection+=" $k"; fi
     done
     tx_select "$selection"
@@ -84,12 +94,15 @@ for ((mask=1;mask<256;mask++)); do
     [[ ${TCP[0]} == 80 && ${TCP[1]} == 443 ]]
     config=$(tx_caddyfile live)
     [[ $config == *"handle /$ADMIN_PATH/"* && $config == *"handle /$SUB_PATH/"* ]]
-    for k in {1..8}; do
-        if [[ " ${KEYS[*]} " == *" $k "* && $k != 2 && $k != 3 && $k != 8 ]]; then
+    for k in {1..9}; do
+        if [[ $k == 9 ]]; then
+            [[ $config != *":11443"* ]]
+            if ((mask & 256)); then [[ " ${TCP[*]} " == *" 11443 "* ]]; else [[ " ${TCP[*]} " != *" 11443 "* ]]; fi
+        elif [[ " ${KEYS[*]} " == *" $k "* && $k != 2 && $k != 3 && $k != 8 ]]; then
             [[ $config == *"${ROUTE[k]}"* && $config == *":${PORT[k]}"* ]]
         else
             [[ $config != *"${ROUTE[k]}"* ]]
         fi
     done
 done
-echo '255 protocol combinations OK'
+echo '511 protocol combinations OK'
