@@ -8,7 +8,6 @@ cd "$(dirname "$0")/.."
 lab=$(mktemp -d /var/tmp/tx-upgrade-test.XXXXXXXXXX)
 chmod 755 "$lab"
 base=/opt/3x-caddy
-state=/var/lib/3x-caddy
 cleanup() {
     systemctl stop tx-cert.timer tx-cert.service tx-panel tx-caddy 2>/dev/null || :
 }
@@ -67,6 +66,7 @@ address=$(header)
 check() {
     [[ $(identity) == "$before" && $(header) == "$address" ]]
     [[ $(sql "SELECT count(*) FROM api_tokens WHERE name LIKE 'tx-update-%'") == 0 ]]
+    [[ $(grep -Ec '^(vless|hysteria2|tuic|trojan|vmess|ss)://' "$base/access.txt") == "$(sql 'SELECT count(*) FROM inbounds WHERE enable=1')" ]]
     systemctl is-active --quiet tx-caddy
     systemctl is-active --quiet tx-panel
     [[ ! -f /var/backups/3x-caddy/pending ]]

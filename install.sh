@@ -421,7 +421,7 @@ $NODE {
     }
 SITES
     for k in "${KEYS[@]}"; do
-        [[ ${NET[k]} != tcp ]] || continue
+        [[ $k == [14567] ]] || continue
         path=/${ROUTE[k]}
         upstream=$LOOP:${PORT[k]}
         case ${NET[k]} in
@@ -784,7 +784,9 @@ tx_renew() {
 
 # In-place update. The database, not the password snapshot, is authoritative.
 tx_db() {
-    printf '%s\n' '.timeout 5000' "$1" | tx_as "$PANEL" sqlite3 -batch -bail "$DB"
+    local -a args=()
+    if ((PLAN)); then args+=(-readonly); fi
+    printf '%s\n' '.timeout 5000' "$1" | tx_as "$PANEL" sqlite3 -batch -bail "${args[@]}" "$DB"
 }
 
 tx_inventory() {
