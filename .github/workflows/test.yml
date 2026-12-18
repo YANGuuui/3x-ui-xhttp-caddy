@@ -8,6 +8,34 @@ permissions:
   contents: read
 
 jobs:
+  distributions:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'debian:12', family: apt }
+          - { image: 'debian:13', family: apt }
+          - { image: 'ubuntu:22.04', family: apt }
+          - { image: 'ubuntu:24.04', family: apt }
+          - { image: 'rockylinux/rockylinux:9', family: rpm }
+          - { image: 'rockylinux/rockylinux:10', family: rpm }
+          - { image: 'almalinux:9', family: rpm }
+          - { image: 'almalinux:10', family: rpm }
+          - { image: 'quay.io/centos/centos:stream9', family: rpm }
+          - { image: 'quay.io/centos/centos:stream10', family: rpm }
+          - { image: 'fedora:latest', family: rpm }
+          - { image: 'archlinux:base', family: arch }
+          - { image: 'debian:12', family: apt, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install packages and test local HTTPS in a clean distribution
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src "${{ matrix.image }}" bash tests/distro.sh "${{ matrix.family }}"
+
   upgrade:
     runs-on: ubuntu-24.04
     timeout-minutes: 14
@@ -33,6 +61,7 @@ jobs:
         run: |
           bash -n install.sh
           shellcheck -S warning install.sh
+          bash tests/platform.sh
           bash tests/test.sh
       - name: Test local panel and HTTPS subscription
         run: |

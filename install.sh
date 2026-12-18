@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 3X-UI + Caddy, Debian/Ubuntu, Bash 5+. Keep the entry point at EOF for piped use.
+# 3X-UI + Caddy, Linux with systemd, Bash 5+. Keep the entry point at EOF for piped use.
 
 tx_init() {
     BASE=/opt/3x-caddy
@@ -258,20 +258,201 @@ tx_questions() {
         tx_die '密码需 12–72 字节，不能含控制字符或首尾空格。'
 }
 
+# Read release metadata as data. ID_LIKE alone does not prove compatibility.
+tx_platform() {
+    local etc=${1:-/etc} file key value id='' ver='' name='' os
+    file=$etc/os-release
+    [[ -r $file ]] || file=$etc/../usr/lib/os-release
+    [[ -r $file ]] || tx_die '找不到 os-release。'
+    while IFS='=' read -r key value || [[ -n $key ]]; do
+        value=${value#\"}; value=${value%\"}
+        value=${value#\'}; value=${value%\'}
+        case $key in
+            ID) id=${value,,} ;;
+            VERSION_ID) ver=$value ;;
+            NAME) name=$value ;;
+        esac
+    done < "$file"
+    [[ $ver =~ ^[a-zA-Z0-9._-]*$ ]] || tx_die '系统版本格式异常。'
+    case $id in
+        debian|ubuntu|armbian)
+            os=$id
+            if [[ $id != armbian && -f $etc/armbian-release ]]; then os="Armbian ($id)"; fi
+            FAMILY=apt ;;
+        rocky|almalinux|centos|centos-stream)
+            if [[ $id == centos && $name != 'CentOS Stream'* ]]; then tx_die '仅支持 CentOS Stream 9 或 10。'; fi
+            [[ ${ver%%.*} == 9 || ${ver%%.*} == 10 ]] || tx_die '仅支持 Rocky、AlmaLinux、CentOS Stream 的 9 或 10 系。'
+            os=$id
+            if [[ $id == centos ]]; then os='CentOS Stream'; fi
+            FAMILY=rpm ;;
+        fedora)
+            [[ ! -e $etc/../run/ostree-booted ]] || tx_die '暂不支持不可变的 Fedora Atomic 系统。'
+            os=Fedora FAMILY=rpm ;;
+        arch|archarm) os='Arch Linux' FAMILY=arch ;;
+        *) tx_die '不支持此发行版，请查看 README 中的系统列表。' ;;
+    esac
+    PLATFORM="$os${ver:+ $ver}"
+}
+
+tx_manager() {
+    local tool
+    local -a choices
+    case $FAMILY in
+        apt) choices=(apt-get) ;;
+        rpm) choices=(dnf dnf5 yum) ;;
+        arch) choices=(pacman) ;;
+        *) tx_die '无法确定软件包类型。' ;;
+    esac
+    for tool in "${choices[@]}"; do
+        if command -v "$tool" >/dev/null; then PM=$tool; return 0; fi
+    done
+    tx_die "$PLATFORM 缺少适用的包管理器（${choices[*]}）。"
+}
+
+tx_machine() {
+    local machine=${1:-$(uname -m)}
+    case $machine in
+        x86_64) ARCH=amd64 ;;
+        aarch64|arm64) ARCH=arm64 ;;
+        *) tx_die '仅支持 x86_64 / aarch64，请使用 64 位系统。' ;;
+    esac
+    if command -v getconf >/dev/null && [[ $(getconf LONG_BIT) == 32 ]]; then
+        tx_die '检测到 32 位用户空间，请使用完整的 64 位系统。'
+    fi
+}
+
+tx_probe() {
+    if command -v timeout >/dev/null; then timeout 5 "$@"; else "$@"; fi
+}
+
+tx_firewall() {
+    local output cmd service unknown=0 checked=0
+    local -a active=()
+    if command -v firewall-cmd >/dev/null; then
+        if output=$(tx_probe firewall-cmd --state 2>/dev/null); then
+            [[ $output != running ]] || active+=(firewalld)
+            checked=1
+        elif [[ -d /run/systemd/system ]] && tx_probe systemctl is-active --quiet firewalld 2>/dev/null; then
+            active+=(firewalld)
+        else
+            unknown=1
+        fi
+    fi
+    if command -v ufw >/dev/null; then
+        if output=$(tx_probe ufw status 2>/dev/null); then
+            case $output in
+                'Status: active'*) active+=(UFW) ;;
+                'Status: inactive'*) checked=1 ;;
+                *) unknown=1 ;;
+            esac
+        else
+            unknown=1
+        fi
+    fi
+    # Do not report the backend of UFW/firewalld as a second manager.
+    if (( ! ${#active[@]} )); then
+        if command -v nft >/dev/null; then
+            if output=$(tx_probe nft list ruleset 2>/dev/null); then
+                checked=1
+                if [[ $output =~ hook[[:space:]]+(input|ingress)[[:space:]] ]]; then active+=(nftables); fi
+            else
+                unknown=1
+            fi
+        fi
+        if (( ! ${#active[@]} )); then
+            for cmd in iptables-save ip6tables-save; do
+                command -v "$cmd" >/dev/null || continue
+                if output=$(tx_probe "$cmd" 2>/dev/null); then
+                    checked=1
+                    if [[ $output == *':INPUT DROP '* || $output == *'-A INPUT '* ]]; then active+=("${cmd%-save}"); fi
+                else
+                    unknown=1
+                fi
+            done
+        fi
+    fi
+    if (( ! ${#active[@]} )) && [[ -d /run/systemd/system ]]; then
+        for service in firewalld nftables iptables ip6tables; do
+            if tx_probe systemctl is-active --quiet "$service" 2>/dev/null; then active+=("$service.service"); fi
+        done
+    fi
+    if ((${#active[@]})); then
+        printf '防火墙检测：%s\n' "${active[*]}"
+    elif ((unknown || !checked)); then
+        printf '防火墙检测：无法确认（工具缺失、查询失败或权限不足）。\n'
+    else
+        printf '防火墙检测：未在可查询的配置中发现活动入站规则。\n'
+    fi
+    printf '仅检测，不更改规则。请核对主机防火墙和云安全组，保留 SSH 端口。\n'
+}
+
+tx_detect() {
+    tx_platform
+    tx_machine
+    tx_manager
+    printf '系统 %s · 架构 %s · 包管理器 %s\n' "$PLATFORM" "$ARCH" "$PM"
+    if [[ -d /run/systemd/system ]]; then printf 'systemd 正在运行。\n'; else printf '未发现运行中的 systemd，无法部署服务。\n'; fi
+    if [[ -r /sys/fs/selinux/enforce && $(</sys/fs/selinux/enforce) == 1 ]]; then
+        printf 'SELinux 强制模式已启用，将保留现有策略。\n'
+    fi
+    tx_firewall
+}
+
+tx_install_deps() (
+    umask 022
+    case $PM in
+        apt-get)
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update </dev/null
+            apt-get install -y --no-install-recommends "$@" </dev/null ;;
+        dnf|dnf5|yum)
+            "$PM" -y --setopt=install_weak_deps=False install "$@" </dev/null ;;
+        pacman)
+            # Never refresh the sync DB alone or upgrade the entire host implicitly.
+            pacman -S --needed --noconfirm "$@" </dev/null ||
+                tx_die 'Pacman 安装失败。请检查镜像和签名，必要时完成 pacman -Syu 后重试。' ;;
+        *) tx_die '未知的包管理器。' ;;
+    esac
+)
+
+tx_trust_store() {
+    local path
+    for path in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+        if [[ -s $path ]]; then return 0; fi
+    done
+    return 1
+}
+
 tx_deps() {
-    local pkg status
+    local cmd pkg
     local -a missing=()
-    for pkg in ca-certificates curl jq openssl sqlite3 apache2-utils iproute2 util-linux \
-               coreutils findutils tar gzip passwd libc-bin gawk diffutils; do
-        status=$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || :)
-        [[ $status == 'install ok installed' ]] || missing+=("$pkg")
+    local -A packages=(
+        [curl]=curl [openssl]=openssl [jq]=jq [tar]=tar [gzip]=gzip [awk]=gawk
+        [find]=findutils [cmp]=diffutils [grep]=grep [sed]=sed
+        [flock]=util-linux [runuser]=util-linux [nologin]=util-linux
+    )
+    case $FAMILY in
+        apt) packages+=([sqlite3]=sqlite3 [htpasswd]=apache2-utils [ss]=iproute2 [ip]=iproute2 [useradd]=passwd [getent]=libc-bin [nologin]=login) ;;
+        rpm) packages+=([sqlite3]=sqlite [htpasswd]=httpd-tools [ss]=iproute [ip]=iproute [useradd]=shadow-utils [getent]=glibc-common) ;;
+        arch) packages+=([sqlite3]=sqlite [htpasswd]=apache [ss]=iproute2 [ip]=iproute2 [useradd]=shadow [getent]=glibc) ;;
+    esac
+    for cmd in base64 chmod chown cp cut date head id install ln mktemp mv od realpath rm sha256sum sort stat tail timeout tr uname wc; do
+        packages[$cmd]=coreutils
+    done
+    if ! tx_trust_store; then missing+=(ca-certificates); fi
+    for cmd in "${!packages[@]}"; do
+        command -v "$cmd" >/dev/null && continue
+        pkg=${packages[$cmd]}
+        if [[ " ${missing[*]} " != *" $pkg "* ]]; then missing+=("$pkg"); fi
     done
     if ((${#missing[@]})); then
         printf '自动安装依赖：%s\n' "${missing[*]}"
-        (umask 022; export DEBIAN_FRONTEND=noninteractive
-         apt-get update </dev/null
-         apt-get install -y --no-install-recommends "${missing[@]}" </dev/null)
+        tx_install_deps "${missing[@]}"
+        hash -r
     fi
+    for cmd in "${!packages[@]}"; do command -v "$cmd" >/dev/null || tx_die "仍缺少命令 $cmd（${packages[$cmd]}）。"; done
+    tx_trust_store || tx_die '没有找到系统 CA 证书。'
+    [[ $(sqlite3 :memory: "SELECT json_valid('{}');") == 1 ]] || tx_die 'SQLite 缺少 JSON 支持。'
 }
 
 tx_check_clean() {
@@ -280,7 +461,7 @@ tx_check_clean() {
         [[ ! -e $p && ! -L $p ]] || tx_die "已存在 $p，不会覆盖已有安装。"
     done
     for name in "$PANEL" "$EDGE"; do
-        if getent passwd "$name" >/dev/null || getent group "$name" >/dev/null; then
+        if command -v getent >/dev/null && { getent passwd "$name" >/dev/null || getent group "$name" >/dev/null; }; then
             tx_die "已有同名账号或组 $name"
         fi
     done
@@ -370,16 +551,15 @@ tx_download() {
 
 tx_packages() {
     local arch xhash chash p
-    case $(uname -m) in
-        x86_64)
-            arch=amd64
+    tx_machine
+    arch=$ARCH
+    case $arch in
+        amd64)
             xhash=1ec662ba9339c97e827e8f6ddf6f3487421203dc95151bb587f68399416bafd2
             chash=5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb ;;
-        aarch64)
-            arch=arm64
+        arm64)
             xhash=0c86dbb958849a92f0c80203267b74055cb1783066fba5570784ab30b82d10c3
             chash=5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165 ;;
-        *) tx_die '仅支持 amd64 / arm64。' ;;
     esac
     tx_download "https://github.com/MHSanaei/3x-ui/releases/download/v$XUI/x-ui-linux-$arch.tar.gz" "$TMP/ui.tgz" "$xhash"
     tx_download "https://github.com/caddyserver/caddy/releases/download/v$CADDY/caddy_${CADDY}_linux_${arch}.tar.gz" "$TMP/caddy.tgz" "$chash"
@@ -630,14 +810,17 @@ PANELUNIT
 }
 
 tx_services() {
-    local user home
+    local user home shell
+    shell=$(command -v nologin)
+    [[ $shell == /* && -x $shell ]] || tx_die '找不到 nologin。'
     install -d -m755 "$STATE" "$TLS"
     for user in "$EDGE" "$PANEL"; do
         home=$STATE/$user
         if ! getent passwd "$user" >/dev/null; then
-            useradd --system --user-group --no-create-home --home-dir "$home" --shell /usr/sbin/nologin "$user"
+            useradd --system --user-group --no-create-home --home-dir "$home" --shell "$shell" "$user"
         fi
-        [[ $(id -u "$user") != 0 && $(getent passwd "$user" | cut -d: -f6-7) == "$home:/usr/sbin/nologin" ]] ||
+        [[ $(id -u "$user") != 0 && $(getent passwd "$user" | cut -d: -f6) == "$home" &&
+           $(getent passwd "$user" | cut -d: -f7) -ef $shell ]] ||
             tx_die "服务账号 $user 异常。"
         install -d -m700 -o "$user" -g "$user" "$home"
     done
@@ -1187,6 +1370,7 @@ tx_write_script() {
             tx_site_choice tx_site_manifest tx_custom_site tx_install_site \
             tx_ech_choice tx_resolve tx_public_dns tx_local_ips tx_dns_pair tx_dns_check \
             tx_as tx_ech_read tx_ech_refresh tx_renew \
+            tx_platform tx_manager tx_machine tx_probe tx_firewall tx_detect tx_install_deps tx_trust_store \
             tx_deps tx_check_clean tx_preflight tx_download tx_packages tx_caddyfile tx_reality_keys tx_inbound \
             tx_host tx_client tx_api tx_login tx_configure tx_seed tx_unit tx_services tx_timer \
             tx_https tx_sync tx_save tx_load tx_activate tx_start_panel tx_listening tx_validate \
@@ -1388,6 +1572,7 @@ tx_main() {
             --auto) AUTO=1 ;;
             --ech) ECH=1; ECH_SET=1 ;;
             --no-ech) ECH=0; ECH_SET=1 ;;
+            --detect) [[ $MODE == install ]] || tx_die '操作模式冲突。'; MODE=detect ;;
             --plan) PLAN=1 ;;
             --update|--upgrade) [[ $MODE == install ]] || tx_die '操作模式冲突。'; MODE=update ;;
             --domains) (($# >= 3)) || tx_die '缺少域名。'; PANEL_HOST=$2; NODE=$3; shift 2 ;;
@@ -1399,6 +1584,7 @@ tx_main() {
             --help|-h)
                 printf '%s\n' "bash install.sh [--auto] [--domains PANEL NODE] [--protocols $DEFAULT_PROTOCOLS|all] [--ech|--no-ech] [--plan]" \
                     '  [--site blog|gallery|docs|custom|none] [--site-dir /path/to/public]' \
+                    'bash install.sh --detect  # 只读检测系统、包管理器和防火墙' \
                     'bash install.sh --update [--auto] [--protocols 1,2,9] [--site docs] [--ech|--no-ech] [--plan]' \
                     'bash /opt/3x-caddy/install.sh --resume'
                 return 0 ;;
@@ -1406,6 +1592,7 @@ tx_main() {
         esac
         shift
     done
+    if [[ $MODE == detect ]]; then tx_detect; return 0; fi
     if ((PLAN)); then
         case $MODE in
             install) MODE=plan; tx_questions; return 0 ;;
@@ -1417,8 +1604,8 @@ tx_main() {
     ((BASH_VERSINFO[0] >= 5)) || tx_die '需要 Bash 5 或更高版本。'
     ((EUID == 0)) || tx_die '请通过 root 或 sudo 运行。'
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-    [[ -d /run/systemd/system && -f /etc/os-release ]] || tx_die '需要运行 systemd 的 Linux。'
-    grep -Eq '^ID="?(ubuntu|debian)"?$' /etc/os-release || tx_die '仅支持 Debian 或 Ubuntu。'
+    [[ -d /run/systemd/system ]] || tx_die '需要运行 systemd 的 Linux。'
+    if [[ $MODE != sync ]]; then tx_detect; fi
     TLS=$BASE/tls
     cd / || exit 1
     trap tx_cleanup EXIT
