@@ -79,7 +79,8 @@ verify_reality() {
         select(length==1 and .[0].settings.clients[0].flow=="xtls-rprx-vision" and
                .[0].listen=="127.0.0.1" and .[0].port==11443) |
         {inbounds:[(.[0] | .port=36444)],outbounds:[{protocol:"freedom",
-            settings:{redirect:"127.0.0.1:36443"}}]}' bin/config.json >server.json
+            settings:{redirect:"127.0.0.1:36443",
+              finalRules:[{action:"allow",ip:["127.0.0.1"],port:36443,network:"tcp"}]}}]}' bin/config.json >server.json
     jq -Rn -e '
         inputs | select(contains("security=reality")) |
         capture("^vless://(?<id>[^@]+)@[^?]+[?](?<params>[^#]+)") |
@@ -93,7 +94,7 @@ verify_reality() {
     server=$!
     "${xray[0]}" run -c client.json >client.log 2>&1 &
     client=$!
-    for _ in {1..25}; do
+    for _ in {1..8}; do
         code=$(curl -q --noproxy '' --socks5-hostname "$LOOP:36445" --cacert node.crt \
             -s -m 4 -o /dev/null -w '%{http_code}' "https://$NODE:36443/" || :)
         if [[ $code == 404 ]]; then echo 'REALITY Vision HTTPS transfer OK'; return 0; fi
