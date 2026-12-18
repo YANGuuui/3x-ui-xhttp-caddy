@@ -22,6 +22,9 @@ tx_init() {
     TMP=''
     INSTALLING=0
     PREPARING=0
+    BACKUPS=/var/backups/3x-caddy
+    STOPPING=0
+    PLAN=0
     ECH=0
     ECH_SET=0
     ECH_LIST=''
@@ -38,6 +41,11 @@ tx_die() { printf '错误：%s\n' "$*" >&2; exit 1; }
 tx_cleanup() {
     local rc=$?
     set +e
+    if ((rc && STOPPING)); then
+        trap - INT TERM HUP
+        ( set -e; tx_restore )
+        if (($?)); then printf '自动恢复失败，请检查备份 %s 和服务日志。\n' "$SNAP" >&2; fi
+    fi
     if ((rc && PREPARING)); then systemctl stop "$PANEL" 2>/dev/null; fi
     if [[ $TMP == /opt/.tx-setup.?????????? || $TMP == /run/tx-setup.?????????? ]]; then
         rm -rf -- "$TMP"
@@ -774,6 +782,394 @@ tx_renew() {
     fi
 }
 
+# In-place update. The database, not the password snapshot, is authoritative.
+tx_db() {
+    printf '%s\n' '.timeout 5000' "$1" | tx_as "$PANEL" sqlite3 -batch -bail "$DB"
+}
+
+tx_inventory() {
+    local first fourth job rows k id enabled proto port route host
+    [[ -d $BASE && ! -L $BASE && -f $BASE/configured && ! -e $BASE/pending &&
+       -s $BASE/access.txt && -s $BASE/Caddyfile && -s $BASE/node ]] ||
+        tx_die '未找到已完成的脚本安装。中断的首次安装请使用 --resume。'
+    job=$(sed -n 's/^Environment=XUI_DB_FOLDER=//p' "$UNITS/$PANEL.service")
+    JOB=${job##*/}
+    [[ $JOB =~ ^setup-[a-f0-9]{12}$ && $job == "$STATE/$PANEL/$JOB" && -s $job/x-ui.db ]] ||
+        tx_die '无法确认面板数据库目录。'
+    DB=$job/x-ui.db
+    read -r NODE < "$BASE/node"
+    first=$(head -n 1 "$BASE/access.txt")
+    fourth=$(sed -n '4p' "$BASE/access.txt")
+    [[ $first =~ ^面板\ https://([^/]+)/([a-f0-9]{24})/$ ]] || tx_die '面板地址记录异常。'
+    PANEL_HOST=${BASH_REMATCH[1]} ADMIN_PATH=${BASH_REMATCH[2]}
+    tx_domain "$PANEL_HOST" && tx_domain "$NODE" || tx_die '已安装域名无效。'
+    [[ $fourth =~ ^订阅\ https://([^/]+)/([a-f0-9]{24})/([a-f0-9]{32})$ ]] ||
+        tx_die '无法识别原订阅记录。'
+    [[ ${BASH_REMATCH[1]} == "$NODE" ]] || tx_die '订阅域名与节点域名不同。'
+    SUB_PATH=${BASH_REMATCH[2]} SUB_ID=${BASH_REMATCH[3]}
+    [[ $(tx_db "SELECT count(*) FROM settings WHERE
+        (key='webBasePath' AND value='/$ADMIN_PATH/') OR (key='subPath' AND value='/$SUB_PATH/');") == 2 ]] ||
+        tx_die '面板或订阅路径已经手动更改，请核对 access.txt。'
+    CLIENT_ID=$(tx_db "SELECT id FROM clients WHERE sub_id='$SUB_ID';")
+    [[ $CLIENT_ID =~ ^[1-9][0-9]*$ ]] || tx_die '找不到初始订阅对应的唯一客户。'
+    CURRENT_SITE=none
+    if [[ -f $BASE/site ]]; then read -r CURRENT_SITE < "$BASE/site"; fi
+    [[ $CURRENT_SITE =~ ^(none|blog|gallery|docs|custom)$ ]] || tx_die '网站记录异常。'
+    CURRENT_ECH=0
+    if [[ -s $BASE/ech-state ]]; then CURRENT_ECH=1; fi
+    OLD_KEYS=() IN_ID=() HOST_ID=() ROUTE=()
+    # Match only installer tags attached to the original subscription.
+    rows=$(tx_db "SELECT substr(i.tag,4),i.id,i.enable,i.protocol,i.port,
+        CASE WHEN json_valid(i.stream_settings) THEN coalesce(
+            json_extract(i.stream_settings,'$.xhttpSettings.path'),
+            json_extract(i.stream_settings,'$.wsSettings.path'),
+            json_extract(i.stream_settings,'$.grpcSettings.serviceName'),'') ELSE '' END,
+        (SELECT group_concat(h.id) FROM hosts h WHERE h.inbound_id=i.id AND h.address='$NODE'
+            AND h.port=CASE WHEN i.tag IN ('in-1','in-4','in-5','in-6','in-7') THEN 443 ELSE i.port END)
+        FROM inbounds i JOIN client_inbounds ci ON ci.inbound_id=i.id
+        WHERE ci.client_id=$CLIENT_ID AND i.tag GLOB 'in-[1-9]' ORDER BY i.id;")
+    while IFS='|' read -r k id enabled proto port route host; do
+        [[ $k =~ ^[1-9]$ && $id =~ ^[1-9][0-9]*$ && $enabled =~ ^[01]$ &&
+           $port =~ ^[1-9][0-9]{0,4}$ && $host =~ ^[1-9][0-9]*$ ]] ||
+            tx_die '无法唯一识别脚本管理的入站及外部地址。'
+        [[ $proto == "${PROTO[k]}" && -z ${IN_ID[k]-} ]] || tx_die '原入站与协议编号不匹配。'
+        IN_ID[k]=$id HOST_ID[k]=$host PORT[k]=$port
+        if [[ $k == [14567] ]]; then
+            route=${route#/}; route=${route%/}
+            [[ $route =~ ^[A-Za-z0-9_-]{1,128}$ ]] || tx_die '无法安全复用现有传输路径。'
+            ROUTE[k]=$route
+        fi
+        if ((enabled)); then OLD_KEYS+=("$k"); fi
+    done <<< "$rows"
+    ((${#OLD_KEYS[@]}>0)) || tx_die '当前没有启用的受管协议。'
+}
+
+tx_update_choices() {
+    local k reply='' before="${OLD_KEYS[*]}" action
+    if (( ! AUTO )); then
+        if [[ ! -t 0 && ( ${BASH_SOURCE[0]-} == main || -z ${BASH_SOURCE[0]-} ) ]]; then
+            exec </dev/tty || tx_die '请用交互终端，或用 --auto 保持现有设置。'
+        fi
+        if [[ -z $SELECTION ]]; then
+            for k in {1..9}; do printf '  %d. %s\n' "$k" "${LABEL[k]}"; done
+            read -rp "升级后要启用的协议（回车保留 $before，未选的原入站将停用）：" SELECTION
+        fi
+        if (( ! SITE_SET )); then
+            printf '%s\n' '网站：1 博客，2 画廊，3 CSS 手册，4 自定义目录，5 关闭。指定网站会替换公开目录。'
+            read -rp "回车保留 $CURRENT_SITE 及现有文件：" reply
+            if [[ -n $reply ]]; then SITE=$reply; SITE_SET=1; fi
+        fi
+    fi
+    tx_select "${SELECTION:-$before}"
+    if ((SITE_SET)); then
+        tx_site_choice
+    else
+        [[ -z $SITE_DIR ]] || tx_die '--site-dir 需指定 --site custom。'
+        SITE=$CURRENT_SITE
+    fi
+    if (( ! ECH_SET )); then
+        ECH=$CURRENT_ECH
+        if [[ ! " ${KEYS[*]} " =~ \ [14567]\  ]]; then
+            ECH=0
+        elif (( ! AUTO )); then
+            read -rp "启用 ECH？y 开启，n 关闭，回车保留（当前 $CURRENT_ECH，1 为开）：" reply
+            case ${reply,,} in y|yes) ECH=1 ;; n|no) ECH=0 ;; '') ;; *) tx_die '请输入 y 或 n。' ;; esac
+        fi
+        ECH_SET=1
+    fi
+    tx_ech_choice
+    printf '目标版本 3X-UI %s · Caddy %s\n面板 %s，节点 %s\n' "$XUI" "$CADDY" "$PANEL_HOST" "$NODE"
+    printf '网站 %s → %s（%s）\n' "$CURRENT_SITE" "$SITE" "$(if ((SITE_SET)); then echo 替换; else echo 保留; fi)"
+    NEW_KEYS=()
+    for k in "${KEYS[@]}"; do
+        action=保留
+        if [[ -z ${IN_ID[k]-} ]]; then
+            action=新增
+            NEW_KEYS+=("$k")
+            ROUTE[k]=p$(tx_random 10)
+        elif [[ " $before " != *" $k "* ]]; then
+            action=重新启用
+        fi
+        printf '  %s  %s\n' "$action" "${LABEL[k]}"
+    done
+    for k in "${OLD_KEYS[@]}"; do
+        if [[ " ${KEYS[*]} " != *" $k "* ]]; then printf '  停用（保留记录）  %s\n' "${LABEL[k]}"; fi
+    done
+    tx_ports
+    if (( ! AUTO && ! PLAN )); then
+        read -rp '升级会短暂重启服务，继续？[Y/n] ' reply
+        case ${reply,,} in ''|y|yes) ;; *) printf '已取消。\n'; exit 0 ;; esac
+    fi
+}
+
+# Snapshots are private and kept outside the application and public site.
+tx_stop_stack() {
+    if [[ -f $UNITS/tx-cert.timer ]]; then systemctl stop tx-cert.timer tx-cert.service; fi
+    systemctl stop "$PANEL" "$EDGE"
+}
+
+tx_snapshot() {
+    local unit
+    install -d -m700 "$BACKUPS"
+    SNAP=$(mktemp -d "$BACKUPS/update-XXXXXXXXXX")
+    printf '备份位置 %s\n' "$SNAP"
+    mkdir "$SNAP/units"
+    cp -a -- "$BASE" "$SNAP/app"
+    for unit in "$PANEL.service" "$EDGE.service" tx-cert.timer tx-cert.service; do
+        if [[ -f $UNITS/$unit ]]; then cp -a "$UNITS/$unit" "$SNAP/units/"; fi
+    done
+    if systemctl is-enabled --quiet tx-cert.timer 2>/dev/null; then touch "$SNAP/timer"; fi
+    printf '%s\n' "${SNAP##*/}" > "$BACKUPS/pending"
+    STOPPING=1
+    tx_stop_stack
+    cp -a -- "$STATE" "$SNAP/state"
+    [[ $(tx_db 'PRAGMA quick_check;') == ok ]] || tx_die '面板数据库检查失败。'
+    touch "$SNAP/ready"
+}
+
+tx_start_old() {
+    systemctl daemon-reload
+    systemctl start "$EDGE" "$PANEL"
+    if [[ -f $SNAP/timer ]]; then systemctl enable --now tx-cert.timer; fi
+    systemctl is-active --quiet "$EDGE"
+    systemctl is-active --quiet "$PANEL"
+    rm -f "$BACKUPS/pending"
+}
+
+tx_restore_dir() {
+    local source=$1 target=$2 tmp
+    tmp=$(mktemp -d "${target%/*}/.tx-restore.XXXXXXXXXX")
+    cp -a -- "$source" "$tmp/restored"
+    if [[ -d $target ]]; then mv -T "$target" "$tmp/previous"; fi
+    mv -T "$tmp/restored" "$target"
+    rm -rf -- "$tmp"
+}
+
+tx_restore() {
+    local name unit
+    read -r name < "$BACKUPS/pending"
+    [[ $name =~ ^update-[A-Za-z0-9]{10}$ ]] || tx_die '无效的恢复目录。'
+    SNAP=$BACKUPS/$name
+    if [[ -f $SNAP/ready ]]; then
+        [[ -d $SNAP/state/$PANEL && -s $SNAP/app/access.txt ]] || tx_die '找不到完整备份。'
+        printf '正在从 %s 恢复升级前的配置…\n' "$SNAP" >&2
+        tx_stop_stack
+        if [[ -f $UNITS/tx-cert.timer ]]; then systemctl disable tx-cert.timer; fi
+        tx_restore_dir "$SNAP/app" "$BASE"
+        tx_restore_dir "$SNAP/state" "$STATE"
+        for unit in "$PANEL.service" "$EDGE.service" tx-cert.timer tx-cert.service; do
+            if [[ -f $SNAP/units/$unit ]]; then
+                cp -a -- "$SNAP/units/$unit" "$UNITS/$unit"
+            else
+                rm -f -- "$UNITS/$unit"
+            fi
+        done
+    fi
+    tx_start_old
+    printf '已恢复旧服务。\n' >&2
+}
+
+tx_update_stage() {
+    local k
+    local -a ordered=()
+    tx_packages
+    if ((SITE_SET)); then tx_install_site; fi
+    tx_write_script
+    # Keep the original route ordering so a later update can detect manual edits.
+    for k in "${OLD_KEYS[@]}"; do
+        if [[ " ${KEYS[*]} " == *" $k "* ]]; then ordered+=("$k"); fi
+    done
+    for k in "${KEYS[@]}"; do
+        if [[ " ${OLD_KEYS[*]} " != *" $k "* ]]; then ordered+=("$k"); fi
+    done
+    if [[ ${ordered[*]} == "${OLD_KEYS[*]}" && $SITE == "$CURRENT_SITE" && $ECH == "$CURRENT_ECH" ]]; then
+        cp "$BASE/Caddyfile" "$TMP/Caddyfile"
+    else
+        ( KEYS=("${OLD_KEYS[@]}"); ECH=$CURRENT_ECH; SITE=$CURRENT_SITE; tx_caddyfile live ) > "$TMP/old"
+        cmp -s "$BASE/Caddyfile" "$TMP/old" || tx_die '检测到自定义 Caddy 路由，不会覆盖。请先合并手动改动。'
+        # Existing IDs retain their order, new IDs follow in creation order.
+        mapfile -t ordered < <(
+            for k in "${KEYS[@]}"; do
+                if [[ -n ${IN_ID[k]-} ]]; then printf '%d %s\n' "${IN_ID[k]}" "$k"; fi
+            done | sort -n | cut -d' ' -f2
+        )
+        ( KEYS=("${ordered[@]}" "${NEW_KEYS[@]}"); tx_caddyfile live ) > "$TMP/Caddyfile"
+    fi
+    "$TMP/release/caddy" adapt --config "$TMP/Caddyfile" --adapter caddyfile >/dev/null 2>"$TMP/adapt.log" ||
+        tx_die '升级后的 Caddy 配置检查失败。'
+}
+
+tx_update_files() {
+    local f
+    for f in "$TMP"/release/{x-ui,caddy,xray-linux-*,*.dat,install.sh}; do
+        mv -fT -- "$f" "$BASE/${f##*/}"
+    done
+    if ((SITE_SET)); then
+        if [[ -d $BASE/www ]]; then mv -T "$BASE/www" "$TMP/previous-www"; fi
+        if [[ $SITE != none ]]; then mv -T "$TMP/release/www" "$BASE/www"; fi
+        mv -fT "$TMP/release/site" "$BASE/site"
+    fi
+    install -m640 -g "$EDGE" "$TMP/Caddyfile" "$BASE/Caddyfile"
+    tx_unit "$EDGE" > "$TMP/unit"
+    install -m644 "$TMP/unit" "$UNITS/$EDGE.service"
+    tx_unit "$PANEL" "$STATE/$PANEL/$JOB" > "$TMP/unit"
+    install -m644 "$TMP/unit" "$UNITS/$PANEL.service"
+    systemctl daemon-reload
+    systemctl start "$EDGE"
+    local status=404
+    if [[ $SITE != none ]]; then status=200; fi
+    for _ in {1..30}; do
+        if [[ $(tx_https "$NODE" '' 2>/dev/null || :) == "$status" ]]; then break; fi
+        sleep 1
+    done
+    [[ $(tx_https "$NODE" '') == "$status" ]] || tx_die '升级后网站状态异常。'
+    if [[ $SITE != none ]]; then cmp -s "$TMP/body" "$BASE/www/index.html" || tx_die '网站文件校验失败。'; fi
+    if ((CERT)); then
+        touch "$BASE/uses-node-cert"
+        tx_sync initial
+    else
+        rm -f "$BASE/uses-node-cert"
+    fi
+    if ((ECH)); then tx_ech_read "$STATE/$EDGE/caddy/ech/configs"; fi
+}
+
+# Use the panel's CLI to mint a short-lived, uniquely named token only when
+# adding new protocols. No password reset, login session or change to 2FA.
+tx_add_protocols() {
+    local k id email token name dir=$STATE/$PANEL/$JOB
+    ((${#NEW_KEYS[@]})) || return 0
+    email=$(tx_db "SELECT email FROM clients WHERE id=$CLIENT_ID;")
+    [[ $email =~ ^[A-Za-z0-9_.@+-]+$ ]] || tx_die '客户标识不适合面板 API。'
+    name=tx-update-$(tx_random 12)
+    token=$(tx_as "$PANEL" env XUI_DB_FOLDER="$dir" XUI_BIN_FOLDER="$dir/bin" XUI_LOG_FOLDER="$dir" \
+        "$BASE/x-ui" setting -getApiToken -tokenName "$name" -tokenScope admin |
+        awk '/^apiToken: / {print $2}')
+    [[ $token =~ ^[A-Za-z0-9_+/=-]{20,}$ ]] || tx_die '获取临时面板 API 令牌失败。'
+    [[ $(tx_db "UPDATE api_tokens SET expires_at=(strftime('%s','now')+600)*1000 WHERE name='$name'; SELECT changes();") == 1 ]] ||
+        tx_die '临时令牌有效期设置失败。'
+    printf 'Authorization: Bearer %s\n' "$token" > "$TMP/csrf"
+    : > "$TMP/cookies"
+    systemctl start "$PANEL"
+    for _ in {1..30}; do
+        if curl -q -fsS --noproxy '*' -o /dev/null -m 3 "http://$LOOP:$WEB/$ADMIN_PATH/" 2>/dev/null; then break; fi
+        sleep 1
+    done
+    for k in "${NEW_KEYS[@]}"; do
+        tx_inbound "$k" '' | tx_api panel/api/inbounds/add
+        id=$(jq -er '.obj.id | select(type=="number" and .>0)' "$TMP/response")
+        IN_ID[k]=$id
+        tx_host "$k" "$id" | tx_api panel/api/hosts/add
+        HOST_ID[k]=$(jq -er '.obj[0].id | select(type=="number" and .>0)' "$TMP/response")
+        printf '{"inboundIds":[%s]}' "$id" | tx_api "panel/api/clients/$email/attach"
+    done
+    systemctl stop "$PANEL"
+    rm -f "$TMP/csrf" "$TMP/cookies"
+    tx_db "DELETE FROM api_tokens WHERE name='$name';"
+    if [[ " ${NEW_KEYS[*]} " == *' 9 '* ]]; then
+        id=${IN_ID[9]}
+        tx_db "BEGIN IMMEDIATE;
+            UPDATE client_inbounds SET flow_override='xtls-rprx-vision' WHERE client_id=$CLIENT_ID AND inbound_id=$id;
+            UPDATE inbounds SET settings=json_set(settings,'$.clients[0].flow','xtls-rprx-vision')
+                WHERE id=$id AND json_array_length(settings,'$.clients')=1;
+            COMMIT;"
+    fi
+}
+
+tx_update_selection() {
+    local k id host sql='BEGIN IMMEDIATE;' enabled
+    ECH_IDS=''
+    [[ -z $ECH_LIST || $ECH_LIST =~ ^[A-Za-z0-9+/]+=*$ ]] || tx_die '无效的 ECH 配置。'
+    for k in "${!IN_ID[@]}"; do
+        id=${IN_ID[k]} host=${HOST_ID[k]}
+        [[ $id =~ ^[1-9][0-9]*$ && $host =~ ^[1-9][0-9]*$ ]] || tx_die '入站 ID 无效。'
+        enabled=0
+        if [[ " ${KEYS[*]} " == *" $k "* ]]; then enabled=1; fi
+        if ((enabled)) && [[ " ${OLD_KEYS[*]} " != *" $k "* ]]; then
+            sql+="UPDATE inbounds SET enable=1,exclude_from_sub=0 WHERE id=$id AND enable=0;
+                  UPDATE hosts SET is_hidden=0,is_disabled=0 WHERE id=$host AND is_disabled=1;"
+        elif ((!enabled)) && [[ " ${OLD_KEYS[*]} " == *" $k "* ]]; then
+            sql+="UPDATE inbounds SET enable=0 WHERE id=$id;"
+        fi
+        if [[ $k == [14567] ]] && ((ECH || CURRENT_ECH)); then
+            sql+="UPDATE hosts SET ech_config_list='$ECH_LIST' WHERE id=$host;"
+            if ((ECH && enabled)); then ECH_IDS+="${ECH_IDS:+,}$host"; fi
+        fi
+    done
+    tx_db "$sql COMMIT;"
+    if ((ECH)); then
+        [[ -n $ECH_IDS && -n $ECH_LIST ]] || tx_die '未生成 ECH 配置。'
+        printf '%s %s %s %s\n' "$PANEL_HOST" "$JOB" "$ECH_IDS" "$ECH_LIST" > "$BASE/ech-state"
+    else
+        rm -f "$BASE/ech-state"
+    fi
+}
+
+tx_update_verify() {
+    local deadline=$((SECONDS+60))
+    systemctl start "$PANEL"
+    until tx_listening && [[ $(tx_https "$PANEL_HOST" "$ADMIN_PATH/" 2>/dev/null || :) == 200 &&
+                             $(tx_https "$NODE" "$SUB_PATH/$SUB_ID" 2>/dev/null || :) == 200 ]]; do
+        ((SECONDS < deadline)) || tx_die '升级后面板、订阅或端口检查失败。'
+        sleep 2
+    done
+    tx_validate
+    [[ $(tx_db "SELECT count(*) FROM clients WHERE id=$CLIENT_ID AND sub_id='$SUB_ID';") == 1 ]] ||
+        tx_die '订阅身份校验失败。'
+    if ((CERT || ECH)); then
+        tx_timer
+    elif [[ -f $UNITS/tx-cert.timer ]]; then
+        systemctl disable --now tx-cert.timer
+    fi
+    {
+        head -n 4 "$BASE/access.txt"
+        if [[ $SITE != none ]]; then printf '\n网站 https://%s/  (%s)\n' "$NODE" "$SITE"; fi
+        printf '\n'
+        cat "$TMP/links"
+        printf '\n'
+    } > "$TMP/report"
+    install -m600 "$TMP/report" "$BASE/access.txt"
+}
+
+tx_update() {
+    if [[ -f $BACKUPS/pending ]]; then
+        printf '上次升级被中断，先恢复原服务。恢复成功后请重新运行升级命令。\n'
+        tx_restore
+        return 0
+    fi
+    tx_inventory
+    tx_update_choices
+    (( ! PLAN )) || return 0
+    tx_update_stage
+    tx_snapshot
+    tx_update_files
+    tx_add_protocols
+    tx_update_selection
+    tx_update_verify
+    rm -f "$BACKUPS/pending"
+    STOPPING=0
+    printf '升级完成。请在客户端刷新原订阅。记录文件 %s/access.txt，备份 %s\n' "$BASE" "$SNAP"
+}
+
+tx_write_script() {
+    # A piped installation has no source file. Save functions only, never the shell environment.
+    {
+        printf '%s\n' '#!/usr/bin/env bash'
+        declare -f tx_init tx_die tx_cleanup tx_domain tx_select tx_ports tx_random tx_questions \
+            tx_site_choice tx_site_manifest tx_custom_site tx_install_site \
+            tx_ech_choice tx_resolve tx_public_dns tx_local_ips tx_dns_pair tx_dns_check \
+            tx_as tx_ech_read tx_ech_refresh tx_renew \
+            tx_deps tx_check_clean tx_preflight tx_download tx_packages tx_caddyfile tx_reality_keys tx_inbound \
+            tx_host tx_client tx_api tx_login tx_configure tx_seed tx_unit tx_services tx_timer \
+            tx_https tx_sync tx_save tx_load tx_activate tx_start_panel tx_listening tx_validate \
+            tx_db tx_inventory tx_update_choices tx_stop_stack tx_snapshot tx_start_old tx_restore_dir \
+            tx_restore tx_update_stage tx_update_files tx_add_protocols tx_update_selection \
+            tx_update_verify tx_update tx_write_script tx_deploy tx_main
+        printf '%s\n' 'tx_main "$@"'
+    } > "$TMP/release/install.sh"
+    bash -n "$TMP/release/install.sh"
+    chmod 700 "$TMP/release/install.sh"
+}
+
 tx_save() {
     local k
     ADMIN_PATH=$(tx_random 12)
@@ -786,21 +1182,7 @@ tx_save() {
         printf '%s\n' "$ECH"
     } > "$TMP/release/pending"
     printf '%s\n' "$NODE" > "$TMP/release/node"
-    # A piped installation has no source file. Save functions only, never the shell environment.
-    {
-        printf '%s\n' '#!/usr/bin/env bash'
-        declare -f tx_init tx_die tx_cleanup tx_domain tx_select tx_ports tx_random tx_questions \
-            tx_site_choice tx_site_manifest tx_custom_site tx_install_site \
-            tx_ech_choice tx_resolve tx_public_dns tx_local_ips tx_dns_pair tx_dns_check \
-            tx_as tx_ech_read tx_ech_refresh tx_renew \
-            tx_deps tx_check_clean tx_preflight tx_download tx_packages tx_caddyfile tx_reality_keys tx_inbound \
-            tx_host tx_client tx_api tx_login tx_configure tx_seed tx_unit tx_services tx_timer \
-            tx_https tx_sync tx_save tx_load tx_activate tx_start_panel tx_listening tx_validate \
-            tx_deploy tx_main
-        printf '%s\n' 'tx_main "$@"'
-    } > "$TMP/release/install.sh"
-    bash -n "$TMP/release/install.sh"
-    chmod 700 "$TMP/release/install.sh"
+    tx_write_script
     chmod 755 "$TMP/release"
     mv -T "$TMP/release" "$BASE"
 }
@@ -879,7 +1261,7 @@ tx_validate() {
     local -a links
     base64 -d < "$TMP/body" > "$TMP/links"
     mapfile -t links < "$TMP/links"
-    ((${#links[@]} == ${#KEYS[@]})) || tx_die '订阅数量与选择不符。'
+    [[ ${MODE:-} == update && ${#links[@]} -ge ${#KEYS[@]} ]] || ((${#links[@]} == ${#KEYS[@]})) || tx_die '订阅数量与选择不符。'
     for k in "${KEYS[@]}"; do
         net=${NET[k]}
         scheme=${PROTO[k]}
@@ -887,9 +1269,9 @@ tx_validate() {
         for line in "${links[@]}"; do
             [[ $line != *[[:cntrl:]]* ]] || tx_die '订阅内容包含控制字符。'
             case $k in
-                2) [[ $line == hysteria2://*@"$NODE:8443?"* ]] || continue ;;
-                3) [[ $line == tuic://*@"$NODE:9443?"* ]] || continue ;;
-                8) [[ $line == ss://*@"$NODE:10443"* ]] || continue ;;
+                2) [[ $line == hysteria2://*@"$NODE:${PORT[k]}?"* ]] || continue ;;
+                3) [[ $line == tuic://*@"$NODE:${PORT[k]}?"* ]] || continue ;;
+                8) [[ $line == ss://*@"$NODE:${PORT[k]}"* ]] || continue ;;
                 9)
                     [[ $line == vless://*@"$NODE:${PORT[k]}?"* ]] || continue
                     params="&${line#*\?}"
@@ -977,23 +1359,32 @@ tx_main() {
             --auto) AUTO=1 ;;
             --ech) ECH=1; ECH_SET=1 ;;
             --no-ech) ECH=0; ECH_SET=1 ;;
-            --plan) MODE=plan ;;
+            --plan) PLAN=1 ;;
+            --update|--upgrade) [[ $MODE == install ]] || tx_die '操作模式冲突。'; MODE=update ;;
             --domains) (($# >= 3)) || tx_die '缺少域名。'; PANEL_HOST=$2; NODE=$3; shift 2 ;;
             --site) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少网站类型。'; SITE=$2; SITE_SET=1; shift ;;
             --site-dir) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少网站路径。'; SITE_DIR=$2; shift ;;
             --protocols) (($# >= 2)) || tx_die '缺少协议编号。'; SELECTION=$2; shift ;;
-            --resume) MODE=resume ;;
-            --sync-cert) MODE=sync ;;
+            --resume) [[ $MODE == install ]] || tx_die '操作模式冲突。'; MODE=resume ;;
+            --sync-cert) [[ $MODE == install ]] || tx_die '操作模式冲突。'; MODE=sync ;;
             --help|-h)
                 printf '%s\n' "bash install.sh [--auto] [--domains PANEL NODE] [--protocols $DEFAULT_PROTOCOLS|all] [--ech|--no-ech] [--plan]" \
                     '  [--site blog|gallery|docs|custom|none] [--site-dir /path/to/public]' \
+                    'bash install.sh --update [--auto] [--protocols 1,2,9] [--site docs] [--ech|--no-ech] [--plan]' \
                     'bash /opt/3x-caddy/install.sh --resume'
                 return 0 ;;
             *) tx_die "不支持的参数 $1" ;;
         esac
         shift
     done
-    if [[ $MODE == plan ]]; then tx_questions; return 0; fi
+    if ((PLAN)); then
+        case $MODE in
+            install) MODE=plan; tx_questions; return 0 ;;
+            update) AUTO=1 ;;
+            *) tx_die '--plan 仅支持安装或升级。' ;;
+        esac
+    fi
+    if [[ $MODE == update && -n $PANEL_HOST ]]; then tx_die '升级保留已有域名，请勿传入 --domains。'; fi
     ((BASH_VERSINFO[0] >= 5)) || tx_die '需要 Bash 5 或更高版本。'
     ((EUID == 0)) || tx_die '请通过 root 或 sudo 运行。'
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -1002,8 +1393,15 @@ tx_main() {
     TLS=$BASE/tls
     cd / || exit 1
     trap tx_cleanup EXIT
+    trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    if [[ $MODE == update && $PLAN == 1 ]]; then
+        [[ ! -f $BACKUPS/pending ]] || tx_die '检测到未完成的升级，请先用 --update 恢复。'
+        tx_inventory
+        tx_update_choices
+        return 0
+    fi
     if [[ $MODE == install ]]; then tx_check_clean; fi
     if [[ $MODE != sync ]]; then tx_deps; fi
     exec 9>/run/3x-caddy.lock
@@ -1016,6 +1414,10 @@ tx_main() {
     fi
     [[ -d /opt ]] || install -d -m755 /opt
     TMP=$(mktemp -d /opt/.tx-setup.XXXXXXXXXX)
+    if [[ $MODE == update ]]; then
+        tx_update
+        return 0
+    fi
     if [[ $MODE == install ]]; then
         tx_check_clean
         tx_questions

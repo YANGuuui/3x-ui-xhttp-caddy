@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Only on a disposable GitHub-hosted Ubuntu VM. All listeners bind loopback.
+set -Eeuo pipefail
+umask 077
+[[ $EUID == 0 && ${TX_DISPOSABLE_RUNNER:-} == yes && -d /run/systemd/system ]]
+[[ ! -e /opt/3x-caddy && ! -e /var/lib/3x-caddy && ! -e /var/backups/3x-caddy ]]
+cd "$(dirname "$0")/.."
+lab=$(mktemp -d /var/tmp/tx-upgrade-test.XXXXXXXXXX)
+chmod 755 "$lab"
+base=/opt/3x-caddy
+state=/var/lib/3x-caddy
+cleanup() {
+    systemctl stop tx-cert.timer tx-cert.service tx-panel tx-caddy 2>/dev/null || :
+}
+trap cleanup EXIT
+trap 'echo "update test failed at line $LINENO" >&2' ERR
+curl -qfsSL --retry 3 https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/4e13f6f38dab86caf433729b5ef529213b27138f/install.sh -o "$lab/original"
+echo "d95ce3963fd82913d6b5dcf04169fc6d816b5ca8f420d18f6eedea95564001ce  $lab/original" | sha256sum -c -
+openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    -keyout "$lab/node.key" -out "$lab/node.crt" -days 1 -subj '/CN=node.example.com' \
+    -addext 'subjectAltName=DNS:node.example.com,DNS:panel.example.com'
+cat /etc/ssl/certs/ca-certificates.crt "$lab/node.crt" > "$lab/bundle.pem"
+export CURL_CA_BUNDLE="$lab/bundle.pem" SSL_CERT_FILE="$lab/bundle.pem"
+# Use local TLS material, a cache for verified packages and the real systemd services.
+for script in "$lab/original" install.sh; do
+    sed -e 's/local k=\$1 bind=\x24{2:-}/local k=$1 bind=127.0.0.1/' \
+        -e 's/^    tx_preflight$/    :/' \
+        -e '/^    admin off$/a\    auto_https off' \
+        -e '/^GLOBAL$/a\    printf "http://127.0.0.1:80 {\\n    respond 404\\n}\\n"' \
+        -e 's/^tx_caddyfile() {/tx_raw_sites() {/' \
+        -e 's/^tx_download() {/tx_network_download() {/' \
+        -e '/^if .*BASH_SOURCE.*tx_main/d' \
+        "$script" > "$lab/$(basename "$script").test"
+    cat >> "$lab/$(basename "$script").test" <<'FIXTURE'
+tx_caddyfile() {
+    tx_raw_sites "$@" | sed '/^.*\.example\.com {/a\    bind 127.0.0.1\n    tls /var/lib/3x-caddy/tx-caddy/caddy/certificates/test/node.example.com/node.example.com.crt /var/lib/3x-caddy/tx-caddy/caddy/certificates/test/node.example.com/node.example.com.key'
+}
+tx_download() {
+    local path=$CACHE/$3
+    if [[ ! -f $path ]]; then tx_network_download "$1" "$path" "$3"; fi
+    echo "$3  $path" | sha256sum -c - >/dev/null
+    cp "$path" "$2"
+}
+tx_main "$@"
+FIXTURE
+done
+export CACHE=$lab/cache
+mkdir "$CACHE"
+# Supply the key to the unprivileged Caddy user after the install creates it.
+sed -i '/^    tx_services$/a\    dest=$STATE/$EDGE/caddy/certificates/test/$NODE\n    install -o "$EDGE" -g "$EDGE" -m700 -d "$dest"\n    for ext in crt key; do install -o "$EDGE" -g "$EDGE" -m600 "${CACHE%/*}/node.$ext" "$dest/$NODE.$ext"; done' "$lab/original.test"
+# Avoid writing credentials to the CI log.
+bash "$lab/original.test" --auto --domains panel.example.com node.example.com > "$lab/report"
+echo 'Original 1,2,3 install OK'
+db=$(sed -n 's!^Environment=XUI_DB_FOLDER=!!p' /etc/systemd/system/tx-panel.service)/x-ui.db
+sql() { runuser -u tx-panel -- sqlite3 -batch -bail "$db" "$1"; }
+header() { head -4 "$base/access.txt" | sha256sum; }
+identity() {
+    sql "SELECT username,password FROM users; SELECT email,sub_id,uuid,auth,password FROM clients;
+         SELECT id,port,stream_settings FROM inbounds WHERE id IN (1,2,3);" | sha256sum
+}
+systemctl stop tx-panel
+hash=$(openssl rand -hex 22 | htpasswd -niBC 10 updated | cut -d: -f2)
+sql "UPDATE users SET username='updated',password='$hash';"
+systemctl start tx-panel
+before=$(identity)
+address=$(header)
+check() {
+    [[ $(identity) == "$before" && $(header) == "$address" ]]
+    [[ $(sql "SELECT count(*) FROM api_tokens WHERE name LIKE 'tx-update-%'") == 0 ]]
+    systemctl is-active --quiet tx-caddy
+    systemctl is-active --quiet tx-panel
+    [[ ! -f /var/backups/3x-caddy/pending ]]
+}
+update() { bash "$lab/install.sh.test" --update --auto "$@"; }
+update --plan --site docs --ech --protocols 1,2,9
+[[ ! -e /var/backups/3x-caddy ]]
+update
+check
+echo 'Existing account and subscription preserved without the current password'
+update --site docs --protocols 1,2,9 --ech
+check
+[[ -s $base/ech-state && $(sql 'SELECT enable FROM inbounds WHERE id=3;') == 0 ]]
+cmp "$base/www/index.html" sites/docs/index.html
+reality=$(sql "SELECT stream_settings FROM inbounds WHERE tag='in-9'" | sha256sum)
+echo 'Updated 1,2,9 with ECH and docs OK'
+echo '<!-- manual edit -->' >> "$base/www/index.html"
+cp "$base/www/index.html" "$lab/custom.html"
+update --protocols 1,2,3 --no-ech
+check
+[[ ! -e $base/ech-state && $(sql 'SELECT enable FROM inbounds WHERE id=3;') == 1 ]]
+cmp "$base/www/index.html" "$lab/custom.html"
+update --protocols 1,2,9 --ech
+check
+[[ $(sql "SELECT stream_settings FROM inbounds WHERE tag='in-9'" | sha256sum) == "$reality" ]]
+echo 'Re-enabled original REALITY keys and preserved manual HTML'
+# Run as a separate process with errexit on, so ERR/EXIT handling is realistic.
+sed '/^    tx_update_verify$/a\    tx_die "CI simulated post-update failure"' "$lab/install.sh.test" > "$lab/fault.sh"
+if bash "$lab/fault.sh" --update --auto --protocols 2,3 --site none --no-ech; then exit 1; fi
+check
+[[ -s $base/ech-state && $(sql "SELECT enable FROM inbounds WHERE tag='in-9'") == 1 ]]
+cmp "$base/www/index.html" "$lab/custom.html"
+for _ in {1..20}; do
+    if curl -qfsS --noproxy '*' --resolve node.example.com:443:127.0.0.1 https://node.example.com/ \
+        -o "$lab/live" 2>/dev/null && cmp -s "$lab/live" "$lab/custom.html"; then break; fi
+    sleep 1
+done
+cmp "$lab/live" "$lab/custom.html"
+echo 'Automatic rollback with real systemd and HTTPS OK'
+update --protocols all --site none --no-ech
+check
+[[ $(sql 'SELECT count(*) FROM inbounds WHERE enable=1;') == 9 ]]
+echo 'All nine protocols on the original subscription OK'
