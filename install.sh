@@ -26,6 +26,9 @@ tx_init() {
     ECH_SET=0
     ECH_LIST=''
     ECH_IDS=''
+    SITE=blog
+    SITE_SET=0
+    SITE_DIR=''
     DNS_MAX=6
     DNS_DELAY=10
 }
@@ -111,6 +114,95 @@ tx_ech_choice() {
     fi
 }
 
+tx_site_choice() {
+    if (( ! SITE_SET && ! AUTO )); then
+        printf '%s\n' '节点域名首页（回车选 1）：' \
+            '  1. 山邮 · 轻量个人博客（约 10 KB，无 JS）' \
+            '  2. 远地点 · 影像画廊（约 2.3 MB，分类和大图浏览）' \
+            '  3. 色纸 · 交互式 CSS 手册（约 14 KB，实时预览和导出）' \
+            '  4. 自定义静态目录（只放可公开文件）' \
+            '  5. 不部署网站（返回 404）'
+        read -rp '网站类型 [1]：' SITE
+    fi
+    case $SITE in
+        ''|1|blog) SITE=blog ;;
+        2|gallery) SITE=gallery ;;
+        3|docs) SITE=docs ;;
+        4|custom) SITE=custom ;;
+        5|none) SITE=none ;;
+        *) tx_die '网站类型应为 1–5 或 blog、gallery、docs、custom、none。' ;;
+    esac
+    if [[ $SITE == custom ]]; then
+        if [[ -z $SITE_DIR && $AUTO == 0 ]]; then
+            read -rp '静态文件目录绝对路径（需要 index.html）：' SITE_DIR
+        fi
+        [[ $SITE_DIR == /* && -d $SITE_DIR && ! -L $SITE_DIR ]] ||
+            tx_die '请用 --site-dir 指定本机静态目录的绝对路径。'
+        SITE_DIR=$(realpath -e -- "$SITE_DIR")
+        [[ $SITE_DIR != / && -s $SITE_DIR/index.html && -f $SITE_DIR/index.html && ! -L $SITE_DIR/index.html ]] ||
+            tx_die '自定义网站必须包含非空的普通文件 index.html。'
+    elif [[ -n $SITE_DIR ]]; then
+        tx_die '--site-dir 仅可配合 --site custom 使用。'
+    fi
+    printf '节点域名首页：%s\n' "$SITE"
+}
+
+tx_site_manifest() {
+    cat <<'FILES'
+blog 945245d55ee2fc2dbc634bf11ad4aa572174f29796592c956ce1cfad978919d8 index.html
+docs 8d22f0a31ff4ea6a186f9459a481a935a2f90b25d8476001038451bc805fd056 index.html
+gallery 4f2b15430781292584128f405d4d4187e9e42de8d9c94e88b5c84091aa6cace8 AS11-36-5335.webp
+gallery 57b96e82058d5219083842e0cb3dcb1da8c06be962f0e8d1bd197be1e783e03c AS11-37-5447.webp
+gallery 33543d00960e2fb76184edf7f3f9ba06c56656a5e89c91aea271d9cc9654e323 AS11-40-5850.webp
+gallery b29e5669532de0024848f39302f405d634b89470171896599661d7d58a023e8e AS11-40-5878.webp
+gallery e4932720bb412e5755de86a393bfad0844a40b6c3fa7250ecd85b0fcf9a34bea AS11-40-5903.webp
+gallery 3cf959999f4fd08e7e057ce927ea08a8c920e3ed8517342d461ec61161b2a38b AS11-40-5927.webp
+gallery 87d428a7696b9deaf21a7cc912407be03001c0902342f0a8a16bdb996d2a03b8 AS11-40-5948.webp
+gallery 5370ebbfe63aa9f2bbf138e1879d8934a72cdfcdc5f0b8b5256a3c0c3b77f9ef AS11-40-5961.webp
+gallery ab1c20b39c192a678b977faca44c9edc5ddbf80451a47fb49661ee823a94f91d AS11-44-6552.webp
+gallery 36f886c47be2528d55817d10997a0b0594256ba2e10a2b66058b74f506308ec1 AS11-44-6581.webp
+gallery f9a5976b3f21188e7f1b1bfab6edcc5efd3524d2fb877593a56a14ea78027ad5 index.html
+FILES
+}
+
+tx_custom_site() {
+    local root=$1 file rel
+    [[ $root != "$SITE_DIR"/* ]] || tx_die '请单独准备静态目录，不能包含安装临时目录。'
+    find -P "$SITE_DIR" -mindepth 1 -print0 > "$TMP/site-files"
+    while IFS= read -r -d '' file; do
+        rel=${file#"$SITE_DIR"/}
+        if [[ /$rel == */.* || -L $file || $rel =~ [[:cntrl:]] ]]; then
+            tx_die '静态目录中不能有隐藏文件、符号链接或包含控制字符的文件名。'
+        elif [[ -d $file ]]; then
+            install -d -m755 -- "$root/$rel"
+        elif [[ -f $file && $(stat -c %h -- "$file") == 1 &&
+                ${rel,,} =~ \.(html?|css|m?js|json|webmanifest|xml|txt|ico|svg|webp|avif|jpe?g|png|gif|woff2?|ttf|otf|mp[34]|webm|ogg|pdf)$ ]]; then
+            install -m644 -- "$file" "$root/$rel"
+        else
+            tx_die "自定义目录中存在非公开资源类型或硬链接：$rel"
+        fi
+    done < "$TMP/site-files"
+}
+
+tx_install_site() {
+    local root=$TMP/release/www kind hash file
+    local rev=1570769b2b06ce943c45294f08b5d3aa4cf2557a
+    local url=https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/$rev/sites
+    printf '%s\n' "$SITE" > "$TMP/release/site"
+    [[ $SITE != none ]] || return 0
+    install -d -m755 "$root"
+    if [[ $SITE == custom ]]; then
+        tx_custom_site "$root"
+    else
+        while read -r kind hash file; do
+            [[ $kind == "$SITE" ]] || continue
+            tx_download "$url/$kind/$file" "$root/$file" "$hash"
+            chmod 644 "$root/$file"
+        done < <(tx_site_manifest)
+    fi
+    [[ -s $root/index.html ]] || tx_die '网站缺少 index.html。'
+}
+
 tx_questions() {
     local k confirm
     if [[ -z $PANEL_HOST || $AUTO == 0 ]]; then
@@ -134,6 +226,7 @@ tx_questions() {
     fi
     tx_select "$SELECTION"
     tx_ech_choice
+    tx_site_choice
     printf '面板 %s   节点 %s\n' "$PANEL_HOST" "$NODE"
     for k in "${KEYS[@]}"; do printf '  + %s\n' "${LABEL[k]}"; done
     tx_ports
@@ -161,7 +254,7 @@ tx_deps() {
     local pkg status
     local -a missing=()
     for pkg in ca-certificates curl jq openssl sqlite3 apache2-utils iproute2 util-linux \
-               coreutils tar gzip passwd libc-bin gawk diffutils; do
+               coreutils findutils tar gzip passwd libc-bin gawk diffutils; do
         status=$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || :)
         [[ $status == 'install ok installed' ]] || missing+=("$pkg")
     done
@@ -328,7 +421,20 @@ SITES
             ws) printf '    handle %s {\n        reverse_proxy %s\n    }\n' "$path" "$upstream" ;;
         esac
     done
-    printf '    handle {\n        respond 404\n    }\n}\n'
+    if [[ $SITE == none ]]; then
+        printf '    handle {\n        respond 404\n    }\n}\n'
+    else
+        cat <<STATIC
+    handle {
+        root * "$BASE/www"
+        encode zstd gzip
+        header X-Content-Type-Options nosniff
+        header Referrer-Policy no-referrer
+        file_server
+    }
+}
+STATIC
+    fi
 }
 
 
@@ -684,6 +790,7 @@ tx_save() {
     {
         printf '%s\n' '#!/usr/bin/env bash'
         declare -f tx_init tx_die tx_cleanup tx_domain tx_select tx_ports tx_random tx_questions \
+            tx_site_choice tx_site_manifest tx_custom_site tx_install_site \
             tx_ech_choice tx_resolve tx_public_dns tx_local_ips tx_dns_pair tx_dns_check \
             tx_as tx_ech_read tx_ech_refresh tx_renew \
             tx_deps tx_check_clean tx_preflight tx_download tx_packages tx_caddyfile tx_reality_keys tx_inbound \
@@ -701,6 +808,11 @@ tx_save() {
 tx_load() {
     local -a values
     local k
+    SITE=none
+    if [[ -f $BASE/site ]]; then
+        read -r SITE < "$BASE/site"
+        [[ $SITE =~ ^(blog|gallery|docs|custom|none)$ ]] || tx_die '网站类型记录损坏。'
+    fi
     mapfile -t values < "$BASE/pending"
     ((${#values[@]} == 16 || ${#values[@]} == 17)) || tx_die '未完成安装的状态文件已损坏。'
     ECH=${values[16]:-0}
@@ -809,8 +921,9 @@ tx_validate() {
 }
 
 tx_deploy() {
-    local deadline
+    local deadline homepage=404
     tx_load
+    if [[ $SITE != none ]]; then homepage=200; fi
     tx_services
     if [[ ! -f $BASE/configured ]]; then
         if [[ -f $UNITS/$PANEL.service ]]; then systemctl stop "$PANEL"; fi
@@ -829,9 +942,10 @@ tx_deploy() {
     systemctl enable --now "$PANEL" "$EDGE"
     tx_activate live
     deadline=$((SECONDS+60))
-    until tx_listening && [[ $(tx_https "$PANEL_HOST" "$ADMIN_PATH/" 2>/dev/null || :) == 200 &&
+    until tx_listening && [[ $(tx_https "$NODE" '' 2>/dev/null || :) == "$homepage" &&
+                            $(tx_https "$PANEL_HOST" "$ADMIN_PATH/" 2>/dev/null || :) == 200 &&
                             $(tx_https "$NODE" "$SUB_PATH/$SUB_ID" 2>/dev/null || :) == 200 ]]; do
-        ((SECONDS < deadline)) || tx_die '端口、面板或订阅未就绪，请检查服务日志。'
+        ((SECONDS < deadline)) || tx_die '端口、网站、面板或订阅未就绪，请检查服务日志。'
         sleep 2
     done
     if ((ECH)); then tx_ech_read "$STATE/$EDGE/caddy/ech/configs"; fi
@@ -841,6 +955,7 @@ tx_deploy() {
     {
         printf '面板 https://%s/%s/\n账号 %s\n密码 %s\n' "$PANEL_HOST" "$ADMIN_PATH" "$LOGIN" "$PASS"
         printf '订阅 https://%s/%s/%s\n\n' "$NODE" "$SUB_PATH" "$SUB_ID"
+        if [[ $SITE != none ]]; then printf '\n网站 https://%s/  (%s)\n\n' "$NODE" "$SITE"; fi
         cat "$TMP/links"
         printf '\n'
     } > "$TMP/report"
@@ -864,11 +979,14 @@ tx_main() {
             --no-ech) ECH=0; ECH_SET=1 ;;
             --plan) MODE=plan ;;
             --domains) (($# >= 3)) || tx_die '缺少域名。'; PANEL_HOST=$2; NODE=$3; shift 2 ;;
+            --site) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少网站类型。'; SITE=$2; SITE_SET=1; shift 2 ;;
+            --site-dir) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少网站路径。'; SITE_DIR=$2; shift 2 ;;
             --protocols) (($# >= 2)) || tx_die '缺少协议编号。'; SELECTION=$2; shift ;;
             --resume) MODE=resume ;;
             --sync-cert) MODE=sync ;;
             --help|-h)
                 printf '%s\n' "bash install.sh [--auto] [--domains PANEL NODE] [--protocols $DEFAULT_PROTOCOLS|all] [--ech|--no-ech] [--plan]" \
+                    '  [--site blog|gallery|docs|custom|none] [--site-dir /path/to/public]' \
                     'bash /opt/3x-caddy/install.sh --resume'
                 return 0 ;;
             *) tx_die "不支持的参数 $1" ;;
@@ -902,6 +1020,7 @@ tx_main() {
         tx_check_clean
         tx_questions
         tx_packages
+        tx_install_site
         tx_save
     else
         [[ -f $BASE/pending && ! -e $BASE/access.txt ]] || tx_die '没有需要恢复的安装。'

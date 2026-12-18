@@ -64,13 +64,62 @@ TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
 BASE=$TMP/installed
 mkdir "$TMP/release"
+(
+    AUTO=0
+    tx_site_choice <<< ''
+    [[ $SITE == blog ]]
+    tx_site_choice <<< 2
+    [[ $SITE == gallery ]]
+    tx_site_choice <<< 3
+    [[ $SITE == docs ]]
+    tx_site_choice <<< 5
+    [[ $SITE == none ]]
+)
+(
+    AUTO=1
+    for SITE in blog gallery docs none; do
+        tx_site_choice </dev/null
+    done
+    SITE=bad
+    if (tx_site_choice) 2>/dev/null; then exit 1; fi
+    SITE=custom
+    if (tx_site_choice) 2>/dev/null; then exit 1; fi
+    SITE_DIR=$TMP/static
+    mkdir "$SITE_DIR"
+    echo 'ok' > "$SITE_DIR/index.html"
+    tx_site_choice
+    for file in .env config.pem ; do
+        touch "$SITE_DIR/$file"
+        if (tx_custom_site "$TMP/release") 2>/dev/null; then exit 1; fi
+        rm -- "$SITE_DIR/$file"
+    done
+    if [[ $(uname -s) == Linux ]]; then
+        ln -s "$SITE_DIR/index.html" "$SITE_DIR/leak.html"
+        if (tx_custom_site "$TMP/release") 2>/dev/null; then exit 1; fi
+    fi
+    rm -f -- "$TMP/release/index.html"
+)
+while read -r kind hash file; do
+    printf '%s  sites/%s/%s\n' "$hash" "$kind" "$file" | sha256sum -c - >/dev/null
+done < <(tx_site_manifest)
+(
+    tx_download() { cp "sites/blog/${1##*/}" "$2"; }
+    tx_install_site
+)
 tx_save
 tx_load
+[[ $SITE == blog && -s $BASE/www/index.html ]]
+[[ $(tx_caddyfile live) == *'file_server'* && $(tx_caddyfile bootstrap) != *'file_server'* ]]
+( SITE=none; [[ $(tx_caddyfile live) != *'file_server'* ]] )
+echo 'Website choices, checksums, custom files and resume OK'
 bash -n "$BASE/install.sh"
 bash "$BASE/install.sh" --plan --auto --domains "$PANEL_HOST" "$NODE" >/dev/null
 bash "$BASE/install.sh" --plan --auto --ech --domains "$PANEL_HOST" "$NODE" >/dev/null
 if bash "$BASE/install.sh" --plan --auto --ech --protocols 2,3 --domains "$PANEL_HOST" "$NODE" >/dev/null 2>&1; then exit 1; fi
-bash -s -- --plan --auto --domains "$PANEL_HOST" "$NODE" < install.sh >/dev/null
+for kind in blog gallery docs none; do
+    output=$(bash -s -- --plan --auto --site "$kind" --domains "$PANEL_HOST" "$NODE" < install.sh)
+    [[ $output == *"$kind"* ]]
+done
 if grep -Fq "$PASS" "$BASE/install.sh"; then exit 1; fi
 TLS=$TMP
 # Dummy key material for the offline tests. The integration test runs Xray.

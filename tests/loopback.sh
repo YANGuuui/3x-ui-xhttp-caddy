@@ -28,10 +28,22 @@ LOGIN=demo PASS=$(tx_random 18)
 REALITY_TARGET=$LOOP:36443
 tx_select "${1:-}"
 tx_packages
+AUTO=1 SITE=${3:-blog}
+if [[ $SITE == custom ]]; then
+    SITE_DIR=$TMP/public
+    mkdir -p "$SITE_DIR/styles"
+    echo '<h1>Local test</h1>' > "$SITE_DIR/index.html"
+    echo 'body{color:teal}' > "$SITE_DIR/styles/main.css"
+fi
+tx_site_choice
+tx_install_site
 tx_save
+SITE=none
 ECH=0
 tx_load
-[[ $ECH == "${2:-0}" ]]
+[[ $ECH == "${2:-0}" && $SITE == "${3:-blog}" ]]
+homepage=200
+if [[ $SITE == none ]]; then homepage=404; fi
 openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
     -keyout "$TLS/node.key" -out "$TLS/node.crt" -days 1 -subj "/CN=$NODE" \
     -addext "subjectAltName=DNS:$NODE,DNS:$PANEL_HOST"
@@ -62,6 +74,31 @@ start_caddy() {
         tx_ech_read "$XDG_DATA_HOME/caddy/ech/configs"
         go run "$repo/tests/ech.go" "$ECH_LIST"
     fi
+}
+site_code() {
+    curl -q --noproxy '*' --cacert node.crt --resolve "$1:36443:$LOOP" -sS -m 5 \
+        -o "$TMP/page" -w '%{http_code}' "https://$1:36443/$2"
+}
+verify_site() {
+    [[ $(site_code "$PANEL_HOST" '') == 404 ]]
+    [[ $(site_code "$NODE" '') == "$homepage" ]]
+    if [[ $SITE != none ]]; then
+        cmp "$TMP/page" "$BASE/www/index.html"
+        if [[ $SITE == custom ]]; then
+            [[ $(site_code "$NODE" styles/main.css) == 200 ]]
+            cmp "$TMP/page" "$SITE_DIR/styles/main.css"
+        else
+            diff -qr "$repo/sites/$SITE" "$BASE/www"
+            if [[ $SITE == gallery ]]; then
+                [[ $(site_code "$NODE" AS11-40-5903.webp) == 200 ]]
+                cmp "$TMP/page" "$BASE/www/AS11-40-5903.webp"
+            fi
+        fi
+    fi
+    for path in access.txt pending Caddyfile install.sh site node ; do
+        [[ $(site_code "$NODE" "$path") == 404 ]]
+    done
+    echo "Website $SITE and route isolation OK"
 }
 verify_sub() {
     tx_login
@@ -97,13 +134,14 @@ verify_reality() {
     for _ in {1..8}; do
         code=$(curl -q --noproxy '' --socks5-hostname "$LOOP:36445" --cacert node.crt \
             -s -m 4 -o /dev/null -w '%{http_code}' "https://$NODE:36443/" || :)
-        if [[ $code == 404 ]]; then echo 'REALITY Vision HTTPS transfer OK'; return 0; fi
+        if [[ $code == "$homepage" ]]; then echo 'REALITY Vision HTTPS transfer OK'; return 0; fi
         sleep 0.3
     done
     echo 'REALITY Vision HTTPS transfer failed' >&2
     return 1
 }
 start_caddy
+verify_site
 "$BASE/x-ui" >panel.log 2>&1 &
 pid=$!
 tx_configure "$LOOP"
