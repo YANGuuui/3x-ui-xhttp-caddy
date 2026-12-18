@@ -320,11 +320,11 @@ tx_login() {
 }
 
 tx_configure() {
-    local k id ids=''
+    local bind=$1 k id ids=''
     tx_login
     for k in "${KEYS[@]}"; do
         printf '创建 %s\n' "${LABEL[k]}"
-        tx_inbound "$k" "${1:-}" | tx_api panel/api/inbounds/add
+        tx_inbound "$k" "$bind" | tx_api panel/api/inbounds/add
         id=$(jq -er '.obj.id | select(type=="number" and .>0)' "$TMP/response")
         ids+="${ids:+,}$id"
         tx_host "$k" "$id" | tx_api panel/api/hosts/add
@@ -556,7 +556,8 @@ tx_start_panel() {
     systemctl daemon-reload
     PREPARING=1
     systemctl start "$PANEL"
-    tx_configure
+    # Direct listeners use the system wildcard. HTTP transports stay on loopback.
+    tx_configure ''
     systemctl restart "$PANEL"
     touch "$BASE/configured"
     PREPARING=0
