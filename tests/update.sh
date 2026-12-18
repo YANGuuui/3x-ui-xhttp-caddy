@@ -9,6 +9,10 @@ lab=$(mktemp -d /var/tmp/tx-upgrade-test.XXXXXXXXXX)
 chmod 755 "$lab"
 base=/opt/3x-caddy
 cleanup() {
+    if [[ $? != 0 ]]; then
+        journalctl -u tx-caddy -n 100 --no-pager -o cat | grep -iE 'fail|error|permission' | tail -n 5 |
+            sed -E 's/[a-zA-Z0-9_-]{18,}/.../g' || :
+    fi
     systemctl stop tx-cert.timer tx-cert.service tx-panel tx-caddy 2>/dev/null || :
 }
 trap cleanup EXIT
@@ -46,7 +50,7 @@ done
 export CACHE=$lab/cache
 mkdir "$CACHE"
 # Supply the key to the unprivileged Caddy user after the install creates it.
-sed -i '/^    tx_services$/a\    dest=$STATE/$EDGE/caddy/certificates/test/$NODE\n    install -o "$EDGE" -g "$EDGE" -m700 -d "$dest"\n    for ext in crt key; do install -o "$EDGE" -g "$EDGE" -m600 "${CACHE%/*}/node.$ext" "$dest/$NODE.$ext"; done' "$lab/original.test"
+sed -i '/^    tx_services$/a\    dest=$STATE/$EDGE/caddy/certificates/test/$NODE\n    install -o "$EDGE" -g "$EDGE" -m700 -d "$STATE/$EDGE/caddy" "$dest"\n    for ext in crt key; do install -o "$EDGE" -g "$EDGE" -m600 "${CACHE%/*}/node.$ext" "$dest/$NODE.$ext"; done' "$lab/original.test"
 # Avoid writing credentials to the CI log.
 bash "$lab/original.test" --auto --domains panel.example.com node.example.com > "$lab/report"
 echo 'Original 1,2,3 install OK'
