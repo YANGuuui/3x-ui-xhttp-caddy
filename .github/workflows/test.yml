@@ -26,7 +26,7 @@ jobs:
           bash tests/test.sh
       - name: Test local panel and HTTPS subscription
         run: |
+          bash tests/loopback.sh all 1
           bash tests/loopback.sh
           bash tests/loopback.sh all
           bash tests/loopback.sh 3
-          bash tests/loopback.sh all 1

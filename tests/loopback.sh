@@ -42,8 +42,17 @@ tx_caddyfile live | sed -e 's/admin off/admin off\n    auto_https off/' \
 start_caddy() {
     "$BASE/caddy" run --config Caddyfile >>caddy.log 2>&1 &
     edge=$!
-    curl -q --noproxy '*' --cacert node.crt --resolve "$NODE:36443:$LOOP" --retry 5 --retry-connrefused \
-        -sS "https://$NODE:36443/" -o /dev/null
+    local ready=0
+    for _ in {1..30}; do
+        if ! kill -0 "$edge" 2>/dev/null; then break; fi
+        if curl -q --noproxy '*' --cacert node.crt --resolve "$NODE:36443:$LOOP" \
+            -s --max-time 3 "https://$NODE:36443/" -o /dev/null; then ready=1; break; fi
+        sleep 0.3
+    done
+    if ((! ready)); then
+        tail -n 15 caddy.log >&2
+        exit 1
+    fi
     if ((ECH)); then
         tx_ech_read "$TMP/caddy/ech/configs"
         go run "$repo/tests/ech.go" "$ECH_LIST"
