@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>色纸 · CSS 实验手册</title><link rel="icon" href="data:,">
+<meta name="description" content="在浏览器里调整渐变、圆角和投影，学习 CSS 属性、收藏配方并导出样式。">
+<style>
+*{box-sizing:border-box}body{margin:0;color:#202126;background:#f6f6f9;font:15px/1.6 system-ui,sans-serif}a,button{color:inherit;text-decoration:none}button,input{font:inherit;cursor:pointer}button{background:white;border:1px solid #dddde4;padding:9px 16px;border-radius:9px;font-size:14px;font-weight:550}button:hover{border-color:#5850df;color:#5144cf}button:active{transform:translateY(1px)}
+header,.line,nav,.logo,.tabs,.palette,footer,.buttons{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{background:white;border-bottom:1px solid #e4e4ea;padding:16px max(calc((100% - 1150px)/2),5%)}.logo{font-size:21px;letter-spacing:1px;font-weight:750}.logo i{width:29px;height:29px;background:#6256ed;transform:rotate(-14deg);border-radius:5px;box-shadow:4px 3px #ffc39e,inset 0 0 0 2px #fff}.logo span{font-size:12px;letter-spacing:normal;color:#706e7b;font-weight:500;border-left:1px solid #ddd;padding-left:12px}nav{gap:23px;font-size:14px}
+main,footer{width:min(90%,1150px);margin:auto}h1{font-size:clamp(28px,3.4vw,39px);margin:0;letter-spacing:-1px}h2{font-size:20px;margin:0}p{margin:4px 0;color:#636371}.intro{padding:35px 0 25px}.primary{color:white;background:#5747df;border-color:#5747df}.primary:hover{color:white;background:#4638c7}
+.work{display:grid;grid-template-columns:1fr 350px;border:1px solid #dddde5;border-radius:16px;overflow:hidden;background:white}
+.sheet{min-height:480px;position:relative;display:grid;place-items:center;isolation:isolate;background:radial-gradient(#ced0da 1px,transparent 1px) 0 0/18px 18px,#f0eff6}
+.sheet small{position:absolute;top:16px;left:20px;font:12px monospace;color:#66627c}.sample{width:min(70%,430px);aspect-ratio:1.54;position:relative;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;padding:5%;color:#252035}
+.sample b{font:700 clamp(40px,5.9vw,80px)/.9 Georgia;letter-spacing:-.06em;position:relative}.sample span{font:600 11px monospace;letter-spacing:2px;position:relative}.sample svg{position:absolute;height:120%;width:75%;right:-18%;bottom:-25%;opacity:.74}
+aside{padding:25px;border-left:1px solid #e0dfea}.tabs{background:#f2f2f6;gap:2px;padding:4px;border-radius:10px}.tabs button{padding:7px 0;flex:1;border:none;color:#666474;background:none}.tabs button[aria-pressed=true]{background:white;color:#5144cf;box-shadow:0 2px 5px #20204013}
+.group{margin-top:21px}label{font-size:14px;font-weight:550;display:flex;align-items:center;justify-content:space-between;gap:8px}output{font:13px monospace;color:#5144cf}
+.colors{display:flex;gap:10px;margin-top:10px}.colors label{justify-content:start;padding:6px;border:1px solid #dedee9;border-radius:8px;flex:1;font:13px monospace}
+input[type=color]{width:28px;height:28px;border:none;background:none;padding:0}input[type=color]::-webkit-color-swatch-wrapper{padding:0}input[type=color]::-webkit-color-swatch{border:none;border-radius:5px}
+input[type=range]{width:100%;accent-color:#594ae0;margin:14px 0 0}input[type=text]{margin-top:10px;cursor:text;width:100%;padding:10px;border:1px solid #dad9e4;border-radius:8px}#fields{min-height:245px}
+.palette{margin:12px 0;gap:9px}.palette button{border:0;height:34px;flex:1;border-radius:7px;padding:0}.palette button:hover{outline:2px solid #594ae0;outline-offset:2px}
+.footline{border-top:1px solid #eeeef4;padding-top:18px;font-size:13px}.link{padding:4px;color:#5546cd;background:none;border:none}
+.lower{display:grid;grid-template-columns:1.2fr 1fr;gap:20px;margin-top:20px}.code,.guide,#library{border-radius:15px;padding:23px 26px;border:1px solid #e1e1e8;background:white}
+.code{min-width:0;background:#242431;color:white;border:0}.code h2{font:15px monospace;color:#d5ccff}.code button{background:#393847;color:#eeeefa;border:none;font-size:13px;padding:7px 13px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#c0eddd;line-height:1.85;margin-bottom:0}.guide a{display:inline-block;margin-top:10px;color:#5546cd;font-size:14px}.guide p{font-size:14px;line-height:1.85;margin-top:12px}
+#library{margin-top:20px}.saved{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:18px;margin-top:16px}.saved div{display:flex;gap:6px}.saved button:first-child{flex:1;color:#191622;text-shadow:0 0 8px white}.saved p{grid-column:1/-1;font-size:14px}
+footer{padding:26px 0 40px;font-size:13px;color:#656377}#status{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#222237;color:white;max-width:90%;border-radius:8px;z-index:2}#status:not(:empty){padding:10px 19px}
+@media(max-width:920px){.work{grid-template-columns:1fr 300px}.sample{width:81%}aside{padding:18px}.sample b{font-size:6vw}.lower{grid-template-columns:1fr}.colors label{font-size:12px}}
+@media(max-width:720px){header{padding-block:13px}nav{font-size:13px;gap:14px}.logo span{display:none}.logo i{height:24px;width:24px}.intro{flex-wrap:wrap;padding:22px 0 18px}.intro p{font-size:13px}.work{display:block}.sheet{min-height:0;padding:52px 0 48px}.sample{padding:7%;width:78%}.sample b{font-size:11.5vw}.sample span{font-size:9px}aside{border:0}#fields{min-height:0;margin-bottom:24px}.code,.guide,#library{padding:18px}.buttons{gap:8px}button{padding:8px 12px}.colors label{font-size:13px}pre{font-size:12px}.lower{gap:14px;margin-top:14px}#status{width:max-content}footer{font-size:12px}}
+</style></head>
+<body id="top">
+<header><a href="#top" class="logo"><i></i>色纸<span>CSS 实验手册</span></a><nav><a href="#guide">属性指南</a><a href="#library">我的配方 <b id="total">0</b></a></nav></header>
+<main>
+<div class="line intro"><div><h1>卡片样式实验室</h1><p>调一张渐变卡片，把生成的 CSS 用在你的页面里。</p></div><div class="buttons"><button id="save">☆ 收藏配方</button><button class="primary" id="download">↓ 下载 CSS</button></div></div>
+<section class="work">
+<div class="sheet"><small>01 / LIVE PREVIEW</small>
+<div class="sample"><svg viewBox="0 0 300 300" aria-hidden="true"></svg><span>COLOR STUDIES</span><b>Forma.</b><span id="angle"></span></div>
+</div>
+<aside>
+<div class="tabs"><button>渐变</button><button>圆角</button><button>阴影</button></div>
+<div id="fields"></div><noscript>需要 JavaScript 才能实时编辑样式。</noscript>
+<div class="line"><label>配色灵感</label><button class="link" id="dice">换一组 ↻</button></div>
+<div class="palette"></div><div class="line footline"><span>预览文字</span><button id="reset" class="link">重置全部</button></div>
+<input type="text" maxlength="9" value="Forma." aria-label="预览文字" placeholder="输入短标题">
+</aside></section>
+<section class="lower" id="guide">
+<div class="code"><div class="line"><h2>style.css</h2><button id="copy">复制代码</button></div><pre tabindex="0"></pre></div>
+<div class="guide"><h2></h2><p></p><a target="_blank" rel="noopener">阅读 MDN 文档 ↗</a></div>
+</section>
+<section id="library"><div class="line"><h2>我的配方</h2><button class="link" id="export">导出全部 CSS</button></div><div class="saved"></div></section>
+</main>
+<footer>色纸 · 所有计算都在浏览器内完成<a href="#top">回到顶部 ↑</a></footer>
+<div id="status" role="status"></div>
+<script>
+const $=s=>document.querySelector(s);
+const palettes=[['#ffc786','#fc84b6'],['#b1f6df','#74a8ff'],['#d5c1ff','#8896ff'],['#ffed8f','#8bdfbb'],['#fab77e','#f37462'],['#9ad8ff','#ffd2ba'],['#8c94ff','#f8b9dc'],['#ffdeba','#d5e38f'],['#a2ddf8','#bbaffd'],['#e9e69c','#f6ad88']];
+const defaults={a:palettes[0][0],b:palettes[0][1],deg:125,start:0,x:0,y:18,blur:30,opacity:18,r:24,corner:24};
+const specs={
+ deg:['渐变角度',0,360,'°'],start:['起始色位置',0,95,'%'],r:['左上与右下',0,150,'px'],corner:['右上与左下',0,150,'px'],
+ x:['水平偏移',-50,50,'px'],y:['垂直偏移',-50,50,'px'],blur:['模糊半径',0,90,'px'],opacity:['不透明度',0,100,'%']
+};
+const tabs=[
+ [['deg','start'],'线性渐变','角度从正上方开始，顺时针旋转。设成 90°，颜色会从左向右过渡。把起始色位置移到 50%，前一半会保持纯色，过渡集中在后一半。','gradient/linear-gradient'],
+ [['r','corner'],'对角圆角','border-radius 写两个值时，第一个控制左上和右下，第二个控制右上和左下。把一组调为 0，另一组调大，就能做出叶片轮廓。','border-radius'],
+ [['x','y','blur','opacity'],'盒子投影','前两个长度分别控制水平和垂直偏移。试着把垂直偏移设为负数，阴影就会移到上方。模糊半径越大，边缘过渡越柔。','box-shadow']
+];
+let state={...defaults}, active=0, saved=[], offset=0, timer;
+const key='sezhi.v1';
+try{saved=JSON.parse(localStorage.getItem(key)||'[]').filter(v=>v&&['a','b'].every(k=>/^#[0-9a-f]{6}$/i.test(v[k]))&&Object.keys(specs).every(k=>Number.isInteger(v[k])&&v[k]>=specs[k][1]&&v[k]<=specs[k][2])).slice(0,24)}catch{}
+function notify(message){$('#status').textContent=message;clearTimeout(timer);timer=setTimeout(()=>$('#status').textContent='',2600)}
+function gradient(s){return 'linear-gradient('+s.deg+'deg, '+s.a+' '+s.start+'%, '+s.b+')'}
+function rules(s){
+ return {background:gradient(s),'border-radius':s.r+'px '+s.corner+'px','box-shadow':[s.x+'px',s.y+'px',s.blur+'px','rgb(44 32 85 / '+s.opacity+'%)'].join(' ')};
+}
+function css(s,cls='card'){
+ return '.'+cls+' {\n'+Object.entries(rules(s)).map(([k,v])=>'  '+k+': '+v+';').join('\n')+'\n}';
+}
+function update(){
+ for(const [k,v] of Object.entries(rules(state)))$('.sample').style.setProperty(k,v);
+ $('#angle').textContent=state.deg+'° / '+state.a.toUpperCase();$('pre').textContent=css(state);
+}
+function fields(){
+ const [items,title,tip,slug]=tabs[active], parent=$('#fields');
+ document.querySelectorAll('.tabs button').forEach((b,i)=>b.setAttribute('aria-pressed',i===active));
+ $('.guide h2').textContent=title;$('.guide p').textContent=tip;$('.guide a').href='https://developer.mozilla.org/zh-CN/docs/Web/CSS/'+slug;
+ parent.replaceChildren();
+ if(!active){
+  parent.innerHTML='<div class="group"><label>渐变颜色</label><div class="colors"></div></div>';
+  for(const k of ['a','b']){
+   const label=document.createElement('label');
+   label.innerHTML='<input type="color" aria-label="'+(k==='a'?'起始色':'结束色')+'"><span></span>';
+   const input=label.firstChild;input.value=state[k];label.lastChild.textContent=state[k];
+   input.oninput=()=>{state[k]=input.value;label.lastChild.textContent=state[k];update()};
+   $('.colors').append(label);
+  }
+ }
+ for(const k of items){
+  const [name,min,max,unit]=specs[k],div=document.createElement('div');div.className='group';
+  div.innerHTML='<label for="'+k+'">'+name+'<output></output></label><input type="range" id="'+k+'">';
+  parent.append(div);const el=div.lastChild;el.min=min;el.max=max;el.value=state[k];
+  el.oninput=()=>{state[k]=Number(el.value);div.querySelector('output').textContent=state[k]+unit;update()};el.oninput();
+ }
+}
+function swatches(){
+ $('.palette').replaceChildren(...palettes.slice(offset,offset+5).map(([a,b])=>{
+  const el=document.createElement('button');el.style.background=gradient({a,b,start:0,deg:120});
+  el.setAttribute('aria-label','使用配色 '+a+' '+b);el.onclick=()=>{state.a=a;state.b=b;fields()};return el;
+ }));
+}
+function library(){
+ $('#total').textContent=saved.length;
+ $('.saved').replaceChildren(...saved.map((s,i)=>{
+  const row=document.createElement('div');row.innerHTML='<button>配方 '+(i+1)+'</button><button aria-label="删除配方 '+(i+1)+'">×</button>';
+  row.firstChild.style.background=gradient(s);
+  row.firstChild.onclick=()=>{state={...s};fields();$('.work').scrollIntoView({block:'center'})};
+  row.lastChild.onclick=()=>{saved.splice(i,1);persist();library()};return row;
+ }));
+ if(!saved.length)$('.saved').innerHTML='<p>收藏当前样式后，可在这里重新载入。配方只保存在本浏览器。</p>';
+}
+function persist(){try{localStorage.setItem(key,JSON.stringify(saved));return true}catch{notify('浏览器禁止存储，配方仅在本页保留');return false}}
+function download(text,file){
+ const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([text],{type:'text/css'}));link.download=file;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+}
+document.querySelectorAll('.tabs button').forEach((b,i)=>b.onclick=()=>{active=i;fields()});
+$('#save').onclick=()=>{
+ if(saved.some(v=>css(v)===css(state)))return notify('这组样式已收藏');
+ if(saved.length>=24)return notify('最多收藏 24 组，请先移除旧配方');
+ saved.unshift({...state});if(persist())notify('已收藏到我的配方');library();
+};
+$('#reset').onclick=()=>{state={...defaults};$('input[type=text]').value=$('.sample b').textContent='Forma.';$('.sample b').style.fontSize='';active=offset=0;fields();swatches()};
+$('input[type=text]').oninput=e=>{
+ const b=$('.sample b');b.textContent=e.target.value;b.style.fontSize='';
+ if(b.scrollWidth>b.clientWidth)b.style.fontSize=parseFloat(getComputedStyle(b).fontSize)*b.clientWidth/b.scrollWidth+'px';
+};
+$('#dice').onclick=()=>{offset=offset?0:5;swatches()};
+$('#copy').onclick=async()=>{try{await navigator.clipboard.writeText(css(state));notify('CSS 已复制')}catch{const range=document.createRange();range.selectNodeContents($('pre'));getSelection().removeAllRanges();getSelection().addRange(range);notify('代码已选中，请手动复制')}};
+$('#download').onclick=()=>download(css(state),'style.css');
+$('#export').onclick=()=>saved.length?download(saved.map((s,i)=>css(s,'card-'+(i+1))).join('\n\n'),'recipes.css'):notify('还没有收藏配方');
+$('.sample svg').innerHTML=Array.from({length:25},(_,i)=>'<ellipse cx="150" cy="150" rx="136" ry="48" fill="none" stroke="white" stroke-width="1.4" transform="rotate('+(i*7.2)+' 150 150)"/>').join('');
+fields();swatches();library();
+</script></body></html>

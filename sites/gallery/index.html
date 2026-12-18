@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>静海来信 · 阿波罗 11 号影像集</title>
+<link rel="icon" href="data:,">
+<meta name="description" content="十张 NASA 历史影像，回看阿波罗 11 号的地月旅程。">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0d0e10;color:#f5f4ed;font:15px/1.7 system-ui,sans-serif}a,button{color:inherit;text-decoration:none}button{cursor:pointer;background:none;border:0;padding:0;font:inherit}button:hover,a:hover{color:#ffa669}header,main,footer{width:min(90%,1200px);margin:auto}
+header,nav,.bar,.actions,footer,.rail,.controls{display:flex;align-items:center;justify-content:space-between;gap:20px}
+header{height:83px;border-bottom:1px solid #39393b}.logo{display:flex;gap:12px;align-items:center;font-weight:700;letter-spacing:3px}.logo svg{width:38px}nav{font-size:14px;gap:30px}nav a:last-child{color:#aaaeb5}
+.hero{position:relative;background:#08090a;overflow:hidden;isolation:isolate;min-height:480px;display:flex;align-items:center}
+.hero img{position:absolute;right:0;width:58%;height:100%;object-fit:cover;object-position:center top;z-index:-2}
+.hero:before{position:absolute;content:"";inset:0;background:linear-gradient(90deg,#090a0b 0%,#090a0b 42%,transparent 68%);z-index:-1}
+.copy{width:45%;padding:4.5%}small,.frame,.tag,.credit,.count{font:12px/1.5 ui-monospace,monospace;letter-spacing:1.6px}
+.tag{color:#ffa569}.tag:before{content:"";display:inline-block;width:21px;height:2px;background:currentColor;margin-right:12px;vertical-align:middle}
+h1{font-size:clamp(50px,6.3vw,86px);line-height:1.1;letter-spacing:.06em;margin:26px 0 16px}p{color:#b9bcc1;margin:0}.copy p{max-width:23em}.open{background:#ff9b56;padding:12px 22px;color:#111;border-radius:2px;font-weight:650;margin-top:32px}.open:hover{background:#ffc08e;color:#111}
+.frame{position:absolute;right:18px;bottom:17px;background:#121416b5;padding:5px 12px}
+.bar{padding:38px 0 22px}.bar h2{font-size:23px;letter-spacing:2px;margin:0}.count{margin-left:13px;color:#9d9fa6}.controls{gap:8px}.controls button{color:#b7b8bc;font-size:14px;border-radius:30px;padding:6px 18px;border:1px solid #38393b}.controls button[aria-pressed=true]{color:#101011;background:#f1efe9}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:28px 17px}.tile{text-align:left}.pic{display:block;overflow:hidden;background:#191b1e;margin-bottom:13px}
+.tile img{display:block;width:100%;aspect-ratio:1;object-fit:cover;transition:transform .35s}.tile:hover img{transform:scale(1.045)}.tile strong{display:block;font-weight:550;letter-spacing:1px}small,.credit{color:#a9aeb7;font-size:11px}
+footer{border-top:1px solid #343638;margin-top:58px;padding:32px 0 50px;color:#b7bac1;font-size:14px}footer p{max-width:640px}footer a{text-decoration:underline;text-underline-offset:4px}
+dialog{background:#0d0e10;color:inherit;width:100%;max-width:none;max-height:none;height:100dvh;margin:0;padding:0;border:none}dialog::backdrop{background:black}body:has(dialog[open]){overflow:hidden}
+.viewer{display:grid;grid-template-rows:auto 1fr auto;gap:16px;padding:16px 5vw;height:100%}.rail{min-height:45px}
+#large{width:100%;height:100%;min-height:0;object-fit:contain;cursor:zoom-in}.stage{min-width:0;min-height:0;overflow:auto}.zoom #large{width:min(1440px,200%);height:auto;display:block;cursor:zoom-out}#caption{max-width:650px}#caption h2{margin:0;font-size:21px}#caption p{font-size:14px}.actions{padding-bottom:12px}.actions button,#close{border-radius:100%;font-size:22px;border:1px solid #555;width:46px;height:46px;flex-shrink:0}.rail a{margin-left:auto}
+@media(max-width:900px){.grid{grid-template-columns:repeat(3,1fr)}.hero{min-height:405px}.copy{width:52%}}
+@media(max-width:650px){.grid{grid-template-columns:repeat(2,1fr);gap:20px 12px}.hero{align-items:end;min-height:510px}.hero img{top:0;width:100%;height:64%;object-position:center top}.hero:before{background:linear-gradient(0deg,#090a0b 39%,transparent 72%)}.copy{width:100%;padding:24px}.frame{display:none}.open{margin-top:20px}header{height:68px}nav{gap:14px}.logo{font-size:14px;gap:6px}.logo svg{width:30px}h1{margin:15px 0;font-size:43px}.bar,footer{align-items:start;flex-direction:column}.controls{gap:6px}.controls button{padding:6px 14px}.actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}.actions button{width:100%;border-radius:3px}#caption{grid-row:1;grid-column:1/3}.rail{gap:10px}.rail a{font-size:13px}.credit{font-size:10px}.bar{padding-top:24px}.count{font-size:10px}small{letter-spacing:1px}}
+@media(prefers-reduced-motion:reduce){.tile img{transition:none}}
+</style></head>
+<body id="home">
+<header><a class="logo" href="#home"><svg viewBox="0 0 44 44" fill="none" aria-hidden="true"><circle cx="22" cy="22" r="14" fill="#f7f3e9"/><ellipse cx="22" cy="22" rx="23" ry="7" transform="rotate(-36 22 22)" stroke="#ff9951" stroke-width="2.5"/></svg>远地点</a>
+<nav><a href="#archive">影像库</a><a href="#source">关于档案</a></nav></header>
+<main>
+<section class="hero">
+<img src="AS11-40-5903.webp" alt="月面上身穿白色舱外服的奥尔德林">
+<div class="copy"><div class="tag">APOLLO 11 &nbsp; / &nbsp; JUL 1969</div>
+<h1>静海来信</h1>
+<p>从舷窗外的地球，到月尘里的一枚脚印。沿着十张底片，重访阿波罗 11 号的地月旅程。</p>
+<button class="open" id="start">从第一帧看起　→</button></div>
+<span class="frame">NASA &nbsp; AS11-40-5903</span>
+</section>
+<section id="archive">
+<div class="bar"><h2>影像索引<span class="count" aria-live="polite"></span></h2><div class="controls" aria-label="选择分类"></div></div>
+<div class="grid"></div><noscript>请开启 JavaScript 查看图集，或前往下方的 NASA 影像库。</noscript>
+</section></main>
+<footer id="source"><p>独立整理的阿波罗 11 号影像选集。照片由 NASA 拍摄，扫描文件来自 <a href="https://www.lpi.usra.edu/resources/apollo/">Lunar and Planetary Institute</a>。本页提供适合屏幕阅读的版本，点击查看器中的原图可打开高分辨率扫描件。</p><a href="#home">返回顶部 ↑</a></footer>
+<dialog aria-labelledby="name"><div class="viewer">
+<div class="rail"><span class="credit"></span><a id="original" target="_blank" rel="noopener">查看原图 ↗</a><button id="close" aria-label="关闭">×</button></div>
+<div class="stage"><img id="large" alt="" role="button" tabindex="0" aria-label="切换放大显示"></div>
+<div class="actions"><button id="prev" aria-label="上一张">←</button><div id="caption" aria-live="polite"><h2 id="name"></h2><p></p></div><button id="next" aria-label="下一张">→</button></div>
+</div></dialog>
+<script>
+const frames=[
+ ['36-5335','地月','蓝色的弧线','远离地球之后，白色云带的走向逐渐清晰。画面上方大块的黑，给这颗星球留出了一段距离。'],
+ ['37-5447','环月','从上空读地形','低角度的光线让环形坑一侧泛白，另一侧沉入阴影。试着沿着阴影，辨认浅灰色平原上的起伏。'],
+ ['40-5850','月面','着陆架下','金色支架在月尘上投下笔直的影子。近处散落的物件，第一次给这片荒原带来了熟悉的尺度。'],
+ ['40-5878','月面','一枚脚印','奥尔德林为观察月壤受压后的形态而拍下这枚鞋印。细密的沟槽间，还能看到碎裂的边缘。'],
+ ['40-5903','月面','面罩中的摄影师','留意奥尔德林头盔的反光。弧面把站在对面的阿姆斯特朗、登月舱和地平线都收进了小小的金色窗口。'],
+ ['40-5927','月面','鹰号','从低处望去，舱体的各个平面把阳光反射成不同的颜色。站在左边的人几乎与着陆架重叠。'],
+ ['40-5948','月面','静海的工作台','仪器、宇航员与远处的登月舱排成近中远三层。这里没有大气形成的雾霭，远近很难单凭清晰度判断。'],
+ ['40-5961','月面','远处的着陆点','阿姆斯特朗从小西坑边缘回望。画面左下角，摄影师的影子一直延伸到起伏的石块之间。'],
+ ['44-6552','地月','地球与月缘','月球边缘像一道垂直的海岸线。照片保留了底片的方向，太空里的上下取决于相机朝向。'],
+ ['44-6581','环月','再会','舱体悬在暗色空间里，右下角只留下月球边缘的一小块亮面。这是一张需要让眼睛稍微适应黑暗的照片。']
+];
+const $=q=>document.querySelector(q), dialog=$('dialog'), large=$('#large');
+let list=frames, current=0;
+const id=f=>'AS11-'+f[0], number=n=>String(n).padStart(2,'0');
+function show(n){
+ current=(n+list.length)%list.length;
+ const f=list[current];
+ dialog.classList.remove('zoom');
+ large.src=id(f)+'.webp'; large.alt=f[2];
+ $('#name').textContent=f[2]; $('#caption p').textContent=f[3];
+ $('.credit').textContent=number(current+1)+' / '+number(list.length)+'　NASA · '+id(f);
+ $('#original').href='https://www.lpi.usra.edu/resources/apollo/images/print/AS11/'+f[0].replace('-','/')+'.jpg';
+ if(!dialog.open)dialog.showModal();
+ dialog.scrollTop=0;
+}
+function filter(type){
+ list=frames.filter(f=>type==='全部'||f[1]===type);
+ $('.count').textContent=number(list.length)+' FRAMES';
+ document.querySelectorAll('.controls button').forEach(b=>b.setAttribute('aria-pressed',b.textContent===type));
+ $('.grid').replaceChildren(...list.map((f,n)=>{
+   const b=document.createElement('button'); b.className='tile';
+   b.innerHTML='<span class="pic"><img loading="lazy" alt="" src="'+id(f)+'.webp"></span><strong>'+f[2]+'</strong><small>'+id(f)+'</small>';
+   b.onclick=()=>show(n);return b;
+ }));
+}
+for(const t of ['全部','地月','环月','月面']){
+ const b=document.createElement('button'); b.textContent=t;b.onclick=()=>filter(t);$('.controls').append(b);
+}
+filter('全部');
+$('#start').onclick=()=>{filter('全部');show(0)};
+$('#prev').onclick=()=>show(current-1); $('#next').onclick=()=>show(current+1);
+$('#close').onclick=()=>dialog.close();
+large.onclick=()=>{dialog.classList.toggle('zoom');const box=$('.stage');box.scrollTo((box.scrollWidth-box.clientWidth)/2,(box.scrollHeight-box.clientHeight)/2)};
+large.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();large.click()}};
+dialog.onkeydown=e=>{if(e.key==='ArrowLeft')show(current-1);if(e.key==='ArrowRight')show(current+1)};
+</script></body></html>
