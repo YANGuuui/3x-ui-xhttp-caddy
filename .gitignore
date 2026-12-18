@@ -1,0 +1,11 @@
+.env
+*.db*
+*.key
+*.pem
+*.crt
+*.log
+Caddyfile
+pending
+access.txt
+*.tar.gz
+*.zip
