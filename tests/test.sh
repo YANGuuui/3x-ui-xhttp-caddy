@@ -88,6 +88,7 @@ mkdir "$TMP/release"
     mkdir "$SITE_DIR"
     echo 'ok' > "$SITE_DIR/index.html"
     tx_site_choice
+    bash install.sh --auto --plan --site custom --site-dir "$SITE_DIR" --domains "$PANEL_HOST" "$NODE" >/dev/null
     for file in .env config.pem ; do
         touch "$SITE_DIR/$file"
         if (tx_custom_site "$TMP/release") 2>/dev/null; then exit 1; fi

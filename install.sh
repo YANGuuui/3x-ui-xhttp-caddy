@@ -979,8 +979,8 @@ tx_main() {
             --no-ech) ECH=0; ECH_SET=1 ;;
             --plan) MODE=plan ;;
             --domains) (($# >= 3)) || tx_die '缺少域名。'; PANEL_HOST=$2; NODE=$3; shift 2 ;;
-            --site) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少网站类型。'; SITE=$2; SITE_SET=1; shift 2 ;;
-            --site-dir) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少网站路径。'; SITE_DIR=$2; shift 2 ;;
+            --site) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少网站类型。'; SITE=$2; SITE_SET=1; shift ;;
+            --site-dir) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少网站路径。'; SITE_DIR=$2; shift ;;
             --protocols) (($# >= 2)) || tx_die '缺少协议编号。'; SELECTION=$2; shift ;;
             --resume) MODE=resume ;;
             --sync-cert) MODE=sync ;;
