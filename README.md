@@ -4,6 +4,8 @@
 
 准备两个指向同一台 VPS 的域名，运行一条命令，即可安装 3X-UI 和 Caddy。默认创建 **VLESS + XHTTP + TLS、Hysteria2、VLESS + REALITY + Vision** 三个节点，生成一条共享订阅和三条独立链接。也可以从[九种配置](#协议选择)中自由组合。
 
+默认在**节点域名首页**部署「山邮」个人博客。也可选择摄影画廊、交互式 CSS 手册、自定义静态目录或关闭网站。[查看网站预览和安装参数](#选择网站)
+
 适合全新的 Debian 或 Ubuntu 服务器。单文件 Bash 脚本通过 APT 自动安装依赖，无需 Python 或 Docker。
 
 ## 快速开始
@@ -25,13 +27,13 @@
 
 ### 2. 运行一条命令
 
-**默认安装**只询问面板域名和节点域名，自动生成管理员账号、密码和访问路径。
+**默认安装**只询问面板域名和节点域名，自动生成管理员账号、密码和访问路径，并部署轻量博客。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --auto
 ```
 
-**交互安装**可以选择协议、决定是否启用 ECH、设置账号密码。可选问题按回车即可使用默认值。
+**交互安装**可以选择协议、决定是否启用 ECH、选择网站类型、设置账号密码。可选问题按回车即可使用默认值。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash
@@ -54,11 +56,63 @@ bash -c 'set -e; if ! command -v curl >/dev/null || [[ ! -s /etc/ssl/certs/ca-ce
 
 安装完成后，终端会显示完整面板地址、管理员账号和密码、订阅地址以及所选节点的分享链接。
 
-1. 在浏览器打开**带随机路径的完整面板地址**并登录，建议启用双重验证。直接访问域名根路径返回 404 属于正常情况。
+1. 在浏览器打开**带随机路径的完整面板地址**并登录，建议启用双重验证。面板域名根路径仍返回 404。另行打开 `https://节点域名/` 查看网站。
 2. 将订阅地址导入客户端。如果客户端没有显示全部协议，可用支持对应协议的客户端单独导入分享链接。
 3. 用外部网络分别测试各节点。本地 HTTPS 和端口检查不能确认云安全组已放行 UDP。
 
 初始信息保存在 `/opt/3x-caddy/access.txt`，权限为 `0600`，仅 root 可读。该文件含明文凭据，改密后不会自动更新。请妥善保存，避免将文件、终端截图或订阅链接上传到公开仓库。
+
+## 选择网站
+
+交互安装时，在网站菜单输入 `1` 到 `5`。直接按回车或使用 `--auto` 默认发布「山邮」。指定 `--site` 后跳过网站菜单。体积按部署后的文件合计，首屏实际传输量随压缩、图片懒加载和浏览器缓存而变化。
+
+| 编号 | 类型与源码 | 参数 | 体积 | 可用功能 |
+| --- | --- | --- | --- | --- |
+| 1 | [山邮 · 个人博客](sites/blog) | `blog` | 约 10 KB | 原创山湖插画、四季手记、文章索引，无需 JavaScript |
+| 2 | [远地点 · 摄影画廊](sites/gallery) | `gallery` | 约 2.34 MB | 10 张阿波罗 11 号照片、分类、放大、键盘翻页、原图入口 |
+| 3 | [色纸 · CSS 实验手册](sites/docs) | `docs` | 约 14 KB | 调整渐变、圆角、阴影，预览样式、收藏配方、复制和导出 CSS |
+| 4 | 自定义静态目录 | `custom` | 取决于文件 | 从服务器上的公开目录复制 HTML 和静态资源 |
+| 5 | 关闭网站 | `none` | 0 | 节点域名根路径返回 404，订阅和已选协议仍可用 |
+
+| [山邮](previews/blog.jpg) | [远地点](previews/gallery.jpg) | [色纸](previews/docs.jpg) |
+| --- | --- | --- |
+| [![山邮首页，湖畔插画与手记列表](previews/blog.jpg)](previews/blog.jpg) | [![远地点的静海来信影像索引](previews/gallery.jpg)](previews/gallery.jpg) | [![色纸的实时样式预览与参数编辑器](previews/docs.jpg)](previews/docs.jpg) |
+
+三款网站共用节点域名的 HTTPS，无需额外域名、端口、数据库或 Node.js。内置页从本机加载样式、脚本和图片。画廊与 CSS 工具的交互需要浏览器启用 JavaScript。色纸的收藏保存在当前浏览器，清理站点数据会移除配方，可提前导出 CSS。
+
+### 指定网站安装
+
+以下命令任选一条，在全新服务器执行。每条只需要再输入两个域名。可在同一行追加 `--ech` 或 `--protocols 1,2,9` 等参数。
+
+```bash
+# 摄影画廊
+curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --auto --site gallery
+```
+
+```bash
+# 交互式 CSS 工具与属性指南
+curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --auto --site docs
+```
+
+```bash
+# 关闭网站
+curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --auto --site none
+```
+
+### 使用自己的网站
+
+在服务器上准备好可信的静态构建产物，如 `/srv/my-site/dist/index.html`。只把准备公开的资源放进这个目录。菜单选 4 后输入目录的绝对路径，或使用以下命令。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --auto --site custom --site-dir /srv/my-site/dist
+```
+
+- 目录根部必须有非空的 `index.html`。允许 HTML、CSS、JS、JSON、常见图片、音视频、字体、PDF 等静态文件。含隐藏项、符号链接、硬链接或不支持的文件类型时会停止安装。请勿使用源码仓库、用户主目录或包含凭据的目录。文本和 JSON 文件同样会公开。
+- 网站和订阅同源，请只发布可信内容。自定义站点只提供文件访问，不执行 PHP 或其他后端代码。前端路由建议使用哈希模式，未匹配的路径返回 404。
+- 安装时将选定网站复制到 `/opt/3x-caddy/www/`，不会持续同步原目录。修改已部署的网页无需重启 Caddy。例如编辑 `sudoedit /opt/3x-caddy/www/index.html`。新增文件需允许 `tx-caddy` 读取，备份请放在公开目录外。
+- 内置站点按固定提交下载所选文件，每个文件均校验 SHA-256。下载失败时请检查服务器能否访问 `raw.githubusercontent.com`。自定义和关闭选项无需下载网站素材。中断后执行 `--resume` 将沿用已保存的选择和文件。
+
+**图片来源**　「远地点」选用 NASA 的 [阿波罗 11 号影像](https://www.nasa.gov/wp-content/uploads/static/history/alsj/a11/images11.html)，原始扫描来自 [Lunar and Planetary Institute](https://www.lpi.usra.edu/resources/apollo/)。网页使用 WebP 版本，底片编号与文件名对应，查看器可打开原图。本站为独立整理。如需另作他用，请参阅 [NASA 图像使用说明](https://www.nasa.gov/nasa-brand-center/images-and-media/)。
 
 ## DNS 检测和自动重试
 
@@ -110,6 +164,7 @@ flowchart LR
     P["面板域名 · HTTPS"] --> C["Caddy · TCP 443"]
     N["节点域名 · HTTPS"] --> C
     C -->|管理路径| UI["3X-UI 面板"]
+    C -->|节点域名的其余路径| W["静态目录 www 或 404"]
     C -->|订阅路径| S["订阅服务"]
     C -->|传输路径| X["Xray · XHTTP / WS / gRPC"]
     D["节点域名 · UDP"] -->|8443| H["Hysteria2"]
@@ -152,6 +207,7 @@ sudo systemctl start tx-cert.service
 | --- | --- |
 | 域名解析多次失败 | 检查 A、AAAA、CDN 代理及系统 DNS 缓存。备用解析只接受绑定在本机网卡上的公网地址。 |
 | ECH 节点在轮换后连接失败 | 刷新订阅，检查客户端 ECH 支持及 `sudo journalctl -u tx-cert.service -n 40`。 |
+| 首页返回 404 或 403 | 确认访问的是节点域名，检查 `/opt/3x-caddy/site`、`www/index.html` 和目录读取权限。选择 `none` 时首页应为 404。 |
 | 端口冲突 | 用 `sudo ss -lntup` 查看占用，避免贸然停掉已有网站或 SSH 服务 |
 | 证书等待超时 | 检查 A、AAAA、CAA、服务器时间、TCP 80/443 和 `tx-caddy` 日志 |
 | REALITY 连接失败 | 检查 TCP 11443、节点域名直连和客户端的 REALITY、Vision 支持。仅开放 TCP 443 无法连接编号 9。 |
@@ -172,16 +228,16 @@ sudo bash /opt/3x-caddy/install.sh --resume
 
 安装器固定使用 [3X-UI v3.12.0](https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0) 和 [Caddy v2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9)，按 CPU 架构校验官方发布包的 SHA-256。安装器通过 CLI 初始化空数据库，写入 bcrypt 密码哈希及本机订阅配置，再调用面板 API 创建入站、外部地址和客户端。分享链接来自面板生成的订阅。
 
-[GitHub Actions](https://github.com/YANGuuui/3x-ui-xhttp-caddy/actions) 在 Ubuntu 上执行静态检查、511 种非空协议组合测试以及默认、全选、单独 TUIC、单独 REALITY 的本地 HTTPS 订阅测试。测试还会从订阅解析 REALITY 参数，使用生成的入站配置验证 Vision 的 HTTPS 传输。集成测试使用临时数据库和本地证书，只监听回环地址。公网证书签发、宿主机 systemd 服务和云防火墙仍需在实际 VPS 验证。
+[GitHub Actions](https://github.com/YANGuuui/3x-ui-xhttp-caddy/actions) 在 Ubuntu 上执行静态检查、511 种非空协议组合测试以及默认、全选、单独 TUIC、单独 REALITY 的本地 HTTPS 订阅测试。五种网站模式分别检查首页状态、静态内容、面板与安装文件隔离，以及订阅能否正常获取。测试还会从订阅解析 REALITY 参数，使用生成的入站配置验证 Vision 的 HTTPS 传输。集成测试使用临时数据库和本地证书，只监听回环地址。公网证书签发、宿主机 systemd 服务和云防火墙仍需在实际 VPS 验证。
 
 ```bash
 bash -n install.sh
 shellcheck -S warning install.sh
 bash tests/test.sh
 bash tests/loopback.sh
-bash tests/loopback.sh all
-bash tests/loopback.sh 3
-bash tests/loopback.sh 9
+bash tests/loopback.sh all 0 docs
+bash tests/loopback.sh 3 0 custom
+bash tests/loopback.sh 9 0 none
 # ECH 握手、密钥轮换和订阅更新测试，测试端需要 Go 1.23+，安装服务器无需 Go
-bash tests/loopback.sh all 1
+bash tests/loopback.sh all 1 gallery
 ```
