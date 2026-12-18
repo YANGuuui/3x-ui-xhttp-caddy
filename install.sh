@@ -972,8 +972,18 @@ tx_restore() {
 }
 
 tx_update_stage() {
-    local k
+    local k port
     local -a ordered=()
+    for k in "${KEYS[@]}"; do
+        [[ " ${OLD_KEYS[*]} " != *" $k "* ]] || continue
+        port=${PORT[k]}
+        if [[ $k != [23] && -n $(ss -H -lnt "sport = :$port") ]]; then
+            tx_die "无法启用 ${LABEL[k]}，TCP $port 已占用，原服务未改动。"
+        fi
+        if [[ $k == [238] && -n $(ss -H -lnu "sport = :$port") ]]; then
+            tx_die "无法启用 ${LABEL[k]}，UDP $port 已占用，原服务未改动。"
+        fi
+    done
     tx_packages
     if ((SITE_SET)); then tx_install_site; fi
     tx_write_script
@@ -1152,6 +1162,23 @@ tx_update() {
     printf '升级完成。请在客户端刷新原订阅。记录文件 %s/access.txt，备份 %s\n' "$BASE" "$SNAP"
 }
 
+# Only the locally installed entry point needs to fetch the new installer.
+# Running a downloaded, audited release directly always uses that release.
+tx_latest() (
+    set -eu
+    umask 077
+    export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    ((EUID == 0)) || tx_die '请通过 root 或 sudo 运行。'
+    local installer
+    installer=$(mktemp /run/tx-latest.XXXXXXXXXX)
+    trap 'rm -f -- "$installer"' EXIT
+    curl -qfsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 --max-time 120 \
+        https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh -o "$installer"
+    bash -n "$installer"
+    grep -q '^tx_update() {' "$installer" || tx_die '下载的安装器不支持升级。'
+    bash "$installer" "$@"
+)
+
 tx_write_script() {
     # A piped installation has no source file. Save functions only, never the shell environment.
     {
@@ -1165,8 +1192,8 @@ tx_write_script() {
             tx_https tx_sync tx_save tx_load tx_activate tx_start_panel tx_listening tx_validate \
             tx_db tx_inventory tx_update_choices tx_stop_stack tx_snapshot tx_start_old tx_restore_dir \
             tx_restore tx_update_stage tx_update_files tx_add_protocols tx_update_selection \
-            tx_update_verify tx_update tx_write_script tx_deploy tx_main
-        printf '%s\n' 'tx_main "$@"'
+            tx_update_verify tx_update tx_latest tx_write_script tx_deploy tx_main
+        printf '%s\n' 'case ${1:-} in' '  --update|--upgrade) tx_latest "$@" ;;' '  *) tx_main "$@" ;;' 'esac'
     } > "$TMP/release/install.sh"
     bash -n "$TMP/release/install.sh"
     chmod 700 "$TMP/release/install.sh"

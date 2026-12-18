@@ -110,6 +110,15 @@ for _ in {1..20}; do
 done
 cmp "$lab/live" "$lab/custom.html"
 echo 'Automatic rollback with real systemd and HTTPS OK'
+# A killed shell cannot run its EXIT trap. The next invocation must recover first.
+sed '/^    tx_update_files$/a\    trap - EXIT; exit 99' "$lab/install.sh.test" > "$lab/interrupted.sh"
+rc=0
+bash "$lab/interrupted.sh" --update --auto --site none || rc=$?
+[[ $rc == 99 && -e /var/backups/3x-caddy/pending ]]
+update
+check
+cmp "$base/www/index.html" "$lab/custom.html"
+echo 'Interrupted update recovered on next run OK'
 update --protocols all --site none --no-ech
 check
 [[ $(sql 'SELECT count(*) FROM inbounds WHERE enable=1;') == 9 ]]

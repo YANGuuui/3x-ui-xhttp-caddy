@@ -8,6 +8,8 @@
 
 适合全新的 Debian 或 Ubuntu 服务器。单文件 Bash 脚本通过 APT 自动安装依赖，无需 Python 或 Docker。
 
+**已经安装过？** 直接查看[一键升级和重新选择配置](#已安装用户升级)。
+
 ## 快速开始
 
 ### 1. 准备服务器
@@ -61,6 +63,62 @@ bash -c 'set -e; if ! command -v curl >/dev/null || [[ ! -s /etc/ssl/certs/ca-ce
 3. 用外部网络分别测试各节点。本地 HTTPS 和端口检查不能确认云安全组已放行 UDP。
 
 初始信息保存在 `/opt/3x-caddy/access.txt`，权限为 `0600`，仅 root 可读。该文件含明文凭据，改密后不会自动更新。请妥善保存，避免将文件、终端截图或订阅链接上传到公开仓库。
+
+## 已安装用户升级
+
+适用于本仓库脚本已完成的安装，包括尚无网站或 ECH 选项的早期版本。在原服务器用 root 执行，下列命令任选一条。普通用户可把管道右侧的 `bash` 换成 `sudo bash`。
+
+**一键升级，保留当前选择**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --update --auto
+```
+
+已有旧版请先用上面的远程命令或下方交互命令升级一次。此后也可以直接运行本机入口，它会从 GitHub 的 `main` 分支获取最新安装器。去掉 `--auto` 可进入交互菜单。
+
+```bash
+sudo bash /opt/3x-caddy/install.sh --update --auto
+```
+
+**交互升级，可重新选择协议、网站和 ECH**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --update
+```
+
+回车保留当前选择。提交前会列出要保留、重新启用、新增和停用的协议及目标端口。升级会短暂重启面板和 Caddy，建议避开高峰时段。
+
+**只预览变更**，例如切换到 XHTTP、Hysteria2、REALITY，部署色纸并开启 ECH。预览读取原安装信息，不替换文件或重启服务。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --update --plan --protocols 1,2,9 --site docs --ech
+```
+
+**按指定选项升级**，未指定的设置沿用现状。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --update --auto --protocols 1,2,9 --site docs --ech
+```
+
+### 原配置如何处理
+
+| 项目 | 升级行为 |
+| --- | --- |
+| 程序版本 | 使用本仓库 `main` 中最新安装器及其锁定、校验过的 3X-UI、Xray 和 Caddy 版本。版本号可能与上游最新发布不同。 |
+| 账号和订阅 | 沿用原数据库、现用密码、双重验证设置、面板路径、客户身份和订阅地址。不会把 `access.txt` 里的初始密码写回数据库。 |
+| 协议 | `--protocols` 是升级后要启用的完整编号列表。保留原入站的 UUID、路径、密钥和流量记录。未选的受管入站会停用，重新勾选可复用。新增协议绑定初始订阅。 |
+| 网站 | 省略 `--site` 会保留原目录和手动编辑。指定网站会整体替换公开目录，即使选择同款也会重新部署。使用 `--site none` 关闭，或 `--site custom --site-dir /srv/my-site/dist` 导入新内容。 |
+| ECH | `--ech` 开启，`--no-ech` 关闭。省略时沿用当前选择。如果移除了所有支持 ECH 的协议，脚本自动关闭 ECH。 |
+| 域名 | 读取原来的两个域名，不修改 DNS 或 CDN。升级无需再次输入域名。 |
+
+**升级后在客户端刷新原订阅**。若新增了端口，还需在云安全组及主机防火墙放行。使用同一入站的其他客户也会受停用或 ECH 设置变更影响，新增协议不会自动分配给面板里额外创建的客户。
+
+### 备份与恢复
+
+- 请预留程序包、解压目录和完整备份所需的磁盘空间。升级前请保留原来的 `/opt/3x-caddy/access.txt`、面板数据库和 systemd 单元。每次升级在 `/var/backups/3x-caddy/update-*` 建立独立备份，包含程序、网站、证书、密钥和数据库。目录仅限 root 访问，旧备份不会自动删除。
+- 新增协议时，通过 3X-UI 自带的命令行工具创建临时管理令牌，用于本机面板 API，设置 10 分钟有效期，使用后删除。脚本不要求输入面板密码。
+- 下载或配置预检失败时，原服务继续运行。升级中出现错误时脚本尝试自动回滚。如果断电或进程被强制终止，再运行一次升级命令会先恢复原服务，恢复后再执行升级。首次安装中断才使用 `--resume`。
+- 脚本通过原安装记录和受管入站标签识别配置。手动更改过数据库目录、面板或订阅路径、外部主机等信息时，若不能可靠识别会停止。涉及路由变化时，检测到手写 Caddyfile 也会停止以保护自定义内容。请勿删除旧数据库后重新安装。
 
 ## 选择网站
 
@@ -135,7 +193,7 @@ curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/ins
 - **客户端要求**为 TLS 1.3 和能导入 `ech` 参数的客户端。Caddy 管理密钥，3X-UI 通过订阅分发公开配置。无需 Cloudflare API 令牌、额外域名或 CDN。没有发布 DNS HTTPS 记录，因此普通浏览器不会自动启用 ECH。部分客户端可能忽略 `ech` 参数，连接成功不等于 ECH 已生效。
 - **密钥轮换**由 `tx-cert.timer` 每小时检查。Caddy 轮换密钥后，脚本以 `tx-panel` 的身份更新本次安装创建的 SQLite 主机记录，仅匹配仍保留旧配置的行。更新后会重启面板，可能短暂中断连接。建议客户端每天刷新订阅。单独保存的分享链接和 `access.txt` 不会跟随轮换，过期后请从面板重新导出。
 
-这些选项用于新安装。已有服务器请勿直接覆盖安装，`--resume` 会沿用初始选择。
+已有服务器可通过 `--update --ech` 或 `--update --no-ech` 调整 ECH。`--resume` 会沿用首次安装时的选择。
 
 ## 协议选择
 
@@ -222,9 +280,11 @@ sudo bash /opt/3x-caddy/install.sh --resume
 
 临时文件 `pending` 包含初始凭据，安装成功后自动删除。如果 API 配置尚未完成，恢复时会新建一套数据库并保留未完成的目录。若在创建安装目录前下载失败，重新运行原命令即可。
 
-程序和初始记录保存在 `/opt/3x-caddy`，数据库和证书状态保存在 `/var/lib/3x-caddy`，服务文件在 `/etc/systemd/system`。备份时注意保护密钥和凭据。面板和 Caddy 使用独立的非 root 账号运行，需要系统管理权限的面板功能可能受限。此安装器不支持覆盖升级。
+程序和初始记录保存在 `/opt/3x-caddy`，数据库和证书状态保存在 `/var/lib/3x-caddy`，服务文件在 `/etc/systemd/system`。备份时注意保护密钥和凭据。面板和 Caddy 使用独立的非 root 账号运行，需要系统管理权限的面板功能可能受限。已有安装请使用 `--update`，普通安装命令会拒绝覆盖。
 
 ## 版本与测试
+
+升级测试在一次性 Ubuntu 虚拟机上安装旧版并修改面板凭据，验证原地升级、协议切换、ECH、手动编辑的网站文件和故障回滚。该测试会操作系统服务，仅供隔离的 CI 运行。
 
 安装器固定使用 [3X-UI v3.12.0](https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0) 和 [Caddy v2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9)，按 CPU 架构校验官方发布包的 SHA-256。安装器通过 CLI 初始化空数据库，写入 bcrypt 密码哈希及本机订阅配置，再调用面板 API 创建入站、外部地址和客户端。分享链接来自面板生成的订阅。
 

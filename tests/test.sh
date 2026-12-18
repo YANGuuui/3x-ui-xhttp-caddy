@@ -59,6 +59,23 @@ PANEL_HOST=panel.example.com NODE=node.example.com
     if tx_public_dns "$NODE" 2>/dev/null; then exit 1; fi
 )
 echo 'DNS retries, independent resolver and ECH selection OK'
+(
+    AUTO=0 PLAN=0 CURRENT_SITE=custom CURRENT_ECH=1
+    OLD_KEYS=(1 2 3)
+    IN_ID=([1]=11 [2]=12 [3]=13)
+    SITE_SET=0 ECH_SET=0 SELECTION=''
+    tx_update_choices <<< $'\n\n\n' >/dev/null
+    [[ ${KEYS[*]} == '1 2 3' && $SITE == custom && $SITE_SET == 0 && $ECH == 1 ]]
+    SELECTION='' ECH_SET=0
+    tx_update_choices <<< $'1,2,9\n3\nn\ny' >/dev/null
+    [[ ${KEYS[*]} == '1 2 9' && ${NEW_KEYS[*]} == '9' && $SITE == docs && $ECH == 0 ]]
+    AUTO=1 ECH_SET=0 SELECTION=2
+    tx_update_choices >/dev/null
+    [[ $ECH == 0 ]]
+    ECH_SET=1 ECH=1
+    if (tx_update_choices) >/dev/null 2>&1; then exit 1; fi
+)
+echo 'Interactive upgrade defaults and explicit changes OK'
 LOGIN=demo PASS='test!password$23'
 TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
