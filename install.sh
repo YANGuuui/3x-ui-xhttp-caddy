@@ -327,10 +327,12 @@ tx_probe() {
 
 tx_firewall() {
     local output cmd service unknown=0 checked=0
-    local -a active=()
+    local -a active=() inactive=()
     if command -v firewall-cmd >/dev/null; then
-        if output=$(tx_probe firewall-cmd --state 2>/dev/null); then
-            [[ $output != running ]] || active+=(firewalld)
+        if output=$(tx_probe firewall-cmd --state 2>&1) && [[ $output == running ]]; then
+            active+=(firewalld)
+        elif [[ $output == 'not running' ]]; then
+            inactive+=(firewalld)
             checked=1
         elif [[ -d /run/systemd/system ]] && tx_probe systemctl is-active --quiet firewalld 2>/dev/null; then
             active+=(firewalld)
@@ -342,7 +344,7 @@ tx_firewall() {
         if output=$(tx_probe ufw status 2>/dev/null); then
             case $output in
                 'Status: active'*) active+=(UFW) ;;
-                'Status: inactive'*) checked=1 ;;
+                'Status: inactive'*) inactive+=(UFW); checked=1 ;;
                 *) unknown=1 ;;
             esac
         else
@@ -376,6 +378,7 @@ tx_firewall() {
             if tx_probe systemctl is-active --quiet "$service" 2>/dev/null; then active+=("$service.service"); fi
         done
     fi
+    if ((${#inactive[@]})); then printf '未运行的防火墙管理器：%s\n' "${inactive[*]}"; fi
     if ((${#active[@]})); then
         printf '防火墙检测：%s\n' "${active[*]}"
     elif ((unknown || !checked)); then
@@ -1592,10 +1595,16 @@ tx_main() {
         esac
         shift
     done
-    if [[ $MODE == detect ]]; then tx_detect; return 0; fi
+    if [[ $MODE == detect ]]; then
+        tx_detect
+        if [[ -n $SELECTION ]]; then tx_select "$SELECTION"; tx_ports; fi
+        return 0
+    fi
     if ((PLAN)); then
         case $MODE in
-            install) MODE=plan; tx_questions; return 0 ;;
+            install)
+                if [[ -r /etc/os-release || -r /usr/lib/os-release ]]; then tx_detect; fi
+                MODE=plan; tx_questions; return 0 ;;
             update) AUTO=1 ;;
             *) tx_die '--plan 仅支持安装或升级。' ;;
         esac

@@ -6,7 +6,7 @@
 
 默认在**节点域名首页**部署「山邮」个人博客。也可选择摄影画廊、交互式 CSS 手册、自定义静态目录或关闭网站。[查看网站预览和安装参数](#选择网站)
 
-适合全新的 Debian 或 Ubuntu 服务器。单文件 Bash 脚本通过 APT 自动安装依赖，无需 Python 或 Docker。
+适用于 Debian、Ubuntu、Rocky Linux、AlmaLinux、CentOS Stream、Fedora、Arch Linux 和 Armbian。单文件 Bash 脚本自动识别系统、包管理器和主机防火墙，无需 Python 或 Docker。[查看兼容性和检测命令](#系统兼容性)
 
 **已经安装过？** 直接查看[一键升级和重新选择配置](#已安装用户升级)。
 
@@ -16,11 +16,11 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| 系统 | 建议 Debian 12 / 13 或 Ubuntu 22.04 / 24.04，amd64 或 arm64，Bash 5+，systemd |
+| 系统 | 使用[支持的发行版](#系统兼容性)，amd64 或 arm64，Bash 5+，systemd |
 | 面板域名 | 例如 `panel.example.com`，A 记录指向 VPS 公网 IPv4 |
 | 节点域名 | 例如 `node.example.com`，A 记录指向同一个公网 IPv4 |
 | 端口 | 默认在云安全组和本机防火墙放行 **TCP 80、443、11443** 和 **UDP 8443**，保留 SSH 端口 |
-| 网络 | 服务器可访问 APT 软件源、GitHub Releases 和证书颁发机构 |
+| 网络 | 服务器可访问对应软件源、GitHub Releases、`raw.githubusercontent.com` 和证书颁发机构 |
 
 使用 Cloudflare 时，两条记录都选 **仅 DNS（灰云）**。只有服务器的 IPv6 确实可达时才添加 AAAA 记录。Hysteria2 和 TUIC 需要客户端直接访问服务器的 UDP 端口。
 
@@ -49,7 +49,7 @@ curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/ins
 以下命令先补齐下载工具，再下载并运行默认安装。普通用户可在整行前加 `sudo`。需要自选协议时，去掉末尾的 `--auto`。
 
 ```bash
-bash -c 'set -e; if ! command -v curl >/dev/null || [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then apt-get update; apt-get install -y curl ca-certificates; fi; f=$(mktemp); trap "rm -f -- \"$f\"" EXIT; curl -qfsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh -o "$f"; bash "$f" --auto'
+bash -c 'set -e; p=(); command -v curl >/dev/null || p+=(curl); if [[ ! -s /etc/ssl/certs/ca-certificates.crt && ! -s /etc/pki/tls/certs/ca-bundle.crt && ! -s /etc/ssl/cert.pem ]]; then p+=(ca-certificates); fi; if ((${#p[@]})); then if command -v apt-get >/dev/null; then apt-get update; apt-get install -y "${p[@]}"; elif command -v pacman >/dev/null; then pacman -S --needed --noconfirm "${p[@]}"; else pm=$(command -v dnf || command -v dnf5 || command -v yum); "$pm" -y install "${p[@]}"; fi; fi; f=$(mktemp); trap "rm -f -- \"$f\"" EXIT; curl -qfsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh -o "$f"; bash "$f" --auto'
 ```
 
 </details>
@@ -63,6 +63,39 @@ bash -c 'set -e; if ! command -v curl >/dev/null || [[ ! -s /etc/ssl/certs/ca-ce
 3. 用外部网络分别测试各节点。本地 HTTPS 和端口检查不能确认云安全组已放行 UDP。
 
 初始信息保存在 `/opt/3x-caddy/access.txt`，权限为 `0600`，仅 root 可读。该文件含明文凭据，改密后不会自动更新。请妥善保存，避免将文件、终端截图或订阅链接上传到公开仓库。
+
+## 系统兼容性
+
+| 发行版 | 包管理器 | 验证范围 |
+| --- | --- | --- |
+| Debian 12、13 | APT | 12 的 amd64 和 arm64，13 的 amd64 |
+| Ubuntu 22.04、24.04 LTS | APT | amd64，24.04 另测 systemd 升级与回滚 |
+| Rocky Linux 9、10 | DNF | amd64 |
+| AlmaLinux 9、10 | DNF | amd64 |
+| CentOS Stream 9、10 | DNF | amd64，仅支持 Stream |
+| Fedora 常规版本 | DNF / DNF5 | amd64，测试时 `fedora:latest` 为 Fedora 45 |
+| Arch Linux | Pacman | amd64，测试镜像 `archlinux:base` |
+| Armbian（Debian 或 Ubuntu 基础） | APT | ARM64 用户空间，见[版本与测试](#版本与测试) |
+
+- 需要 **Bash 5+、运行中的 systemd、64 位用户空间和 root 权限**。安装器按 `x86_64` 或 `aarch64` 下载对应的 amd64 或 arm64 程序包。表中的测试覆盖不代表所有架构和板型都已实测。32 位 ARM、RISC-V、Alpine、OpenWrt、CentOS Linux 及不可变 Fedora Atomic 系统不在支持范围内。
+- 安装、恢复和升级时会读取系统发行版信息，按发行版选择可用的包管理器。RPM 系优先使用 `dnf`，也可识别 `dnf5` 和兼容的 `yum`。脚本会复用已安装的工具，包括可用的 `curl-minimal`，只对缺少的依赖调用包管理器。
+- [Armbian](https://docs.armbian.com/) 还会检查 `/etc/armbian-release`。开发板部署同样需要满足公网访问条件。若开发板位于路由器后，请把实际使用的 TCP 和 UDP 端口分别转发至板上。只有内网地址时不能直接使用本项目的公网证书流程。
+- Arch 使用 `pacman -S --needed`，不会单独刷新软件数据库或自动升级整台机器。出现包版本过期或镜像 404 时，按 [Arch 系统维护指南](https://wiki.archlinux.org/title/System_maintenance#Partial_upgrades_are_unsupported) 检查镜像并完成 `pacman -Syu` 后再安装。
+- 脚本保留 SELinux 策略。如果处于强制模式且遇到服务启动或文件访问失败，请结合 `journalctl` 和系统审计日志检查拒绝记录。
+
+### 只读检测系统和防火墙
+
+在准备部署的服务器上执行以下命令，无需输入域名。检测本身不安装软件、不重启服务、不修改防火墙。建议以 root 运行，普通用户可能无权读取规则。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --detect
+```
+
+在检测命令后追加 `--protocols 1,2,9` 可以同时列出这组协议需要的端口。检测输出中的包管理器名称取自本机可用命令，部分系统上的 `dnf` 实际指向 DNF5。
+
+检测优先检查 firewalld 和 UFW 的运行状态。没有活动的前端管理器时，再查看 nftables 入站钩子、IPv4 / IPv6 的 iptables 规则以及相关 systemd 服务。为避免把同一套规则重复报告为多个防火墙，不会枚举已识别管理器的所有后端。
+
+**检测结果不能证明公网端口可达。** 没有查询工具或权限不足时会提示无法确认。安装和升级时按所选协议列出需要放行的 TCP、UDP 端口，请同时核对主机防火墙、云安全组和路由器转发，保留 SSH 端口。默认不添加、删除或重载规则。
 
 ## 已安装用户升级
 
@@ -284,6 +317,10 @@ sudo bash /opt/3x-caddy/install.sh --resume
 
 ## 版本与测试
 
+跨发行版测试在一次性 Linux 容器中安装依赖、创建服务账号和生成 systemd 单元，再用非特权账号启动实际的 3X-UI、Xray 和 Caddy，检查 HTTPS 首页、三条默认订阅链接及 REALITY 传输。容器中未将 systemd 作为 PID 1 运行。防火墙测试在独立网络命名空间用真实 nftables 和 iptables 规则检查识别结果及规则完整性，并用模拟输出覆盖 UFW、firewalld、IPv6 和无法查询的场景。
+
+Armbian 测试从 [Orange Pi 5 官方镜像所在的 Armbian 发布页](https://github.com/armbian/os/releases/tag/26.8.0-trunk.400) 下载最小镜像并核对 SHA-256，在 ARM64 运行器上提取并测试其 Debian 用户空间。未启动板载内核，未验证实体开发板的固件、网卡或 NAT。
+
 升级测试在一次性 Ubuntu 虚拟机上安装旧版并修改面板凭据，验证原地升级、协议切换、ECH、手动编辑的网站文件和故障回滚。该测试会操作系统服务，仅供隔离的 CI 运行。
 
 安装器固定使用 [3X-UI v3.12.0](https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0) 和 [Caddy v2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9)，按 CPU 架构校验官方发布包的 SHA-256。安装器通过 CLI 初始化空数据库，写入 bcrypt 密码哈希及本机订阅配置，再调用面板 API 创建入站、外部地址和客户端。分享链接来自面板生成的订阅。
@@ -293,6 +330,7 @@ sudo bash /opt/3x-caddy/install.sh --resume
 ```bash
 bash -n install.sh
 shellcheck -S warning install.sh
+bash tests/platform.sh
 bash tests/test.sh
 bash tests/loopback.sh
 bash tests/loopback.sh all 0 docs

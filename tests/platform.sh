@@ -51,7 +51,9 @@ echo 'OS metadata and CPU checks OK'
     [[ $(tx_install_deps jq) == *'install -y --no-install-recommends jq' ]]
     [[ $(tx_firewall) == *无法确认* ]]
     ufw() { [[ $* == status ]] && echo 'Status: inactive'; }
-    [[ $(tx_firewall) == *未在可查询* ]]
+    firewall-cmd() { echo 'not running' >&2; return 252; }
+    output=$(tx_firewall)
+    [[ $output == *'firewalld UFW'* && $output == *未在可查询* ]]
     ufw() { [[ $* == status ]] && echo 'Status: active'; }
     nft() { [[ $* == 'list ruleset' ]] && echo 'type filter hook input priority 0;'; }
     output=$(tx_firewall)

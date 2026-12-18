@@ -60,12 +60,13 @@ jobs:
       - name: Install test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck curl jq sqlite3 openssl apache2-utils
+          sudo apt-get install -y shellcheck curl jq sqlite3 openssl apache2-utils nftables iptables
       - name: Check Bash and protocol combinations
         run: |
           bash -n install.sh
           shellcheck -S warning install.sh
           bash tests/platform.sh
+          sudo unshare --net bash tests/firewall.sh
           bash tests/test.sh
       - name: Test local panel and HTTPS subscription
         run: |

@@ -12,7 +12,8 @@ if [[ -f /etc/armbian-release ]]; then [[ ${PLATFORM,,} == armbian* ]]; fi
 if [[ $FAMILY == arch ]]; then pacman -Syu --noconfirm </dev/null; fi
 tx_deps
 tx_deps
-bash install.sh --detect
+bash install.sh --detect --protocols 1,2,9
+bash install.sh --plan --auto --domains panel.example.com node.example.com
 # Exercise account creation and service file generation without a systemd PID 1.
 systemctl() { [[ $* == daemon-reload ]]; }
 TMP=$(mktemp -d)
