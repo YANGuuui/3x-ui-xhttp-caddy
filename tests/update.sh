@@ -19,6 +19,11 @@ trap cleanup EXIT
 trap 'echo "update test failed at line $LINENO" >&2' ERR
 curl -qfsSL --retry 3 https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/4e13f6f38dab86caf433729b5ef529213b27138f/install.sh -o "$lab/original"
 echo "d95ce3963fd82913d6b5dcf04169fc6d816b5ca8f420d18f6eedea95564001ce  $lab/original" | sha256sum -c -
+# Exercise actual database/component upgrades using the pinned old installer.
+sed -i -e 's/XUI=3.12.0/XUI=3.11.0/' -e 's/CADDY=2.11.9/CADDY=2.11.8/' \
+    -e 's/1ec662ba9339c97e827e8f6ddf6f3487421203dc95151bb587f68399416bafd2/0ddfa4702f595442e2962acd81addc768fdacaa4ff2672c971a0463dae744916/' \
+    -e 's/5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb/f032f8805e4df2ce5e1a8a624495c91e9ff763d8ff3ceddadd4784a07c472f40/' "$lab/original"
+printf '127.0.0.1 panel.example.com node.example.com\n' >> /etc/hosts
 openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
     -keyout "$lab/node.key" -out "$lab/node.crt" -days 1 -subj '/CN=node.example.com' \
     -addext 'subjectAltName=DNS:node.example.com,DNS:panel.example.com'
@@ -54,6 +59,7 @@ sed -i '/^    tx_services$/a\    dest=$STATE/$EDGE/caddy/certificates/test/$NODE
 # Avoid writing credentials to the CI log.
 bash "$lab/original.test" --auto --domains panel.example.com node.example.com > "$lab/report"
 echo 'Original 1,2,3 install OK'
+(cd "$base"; sha256sum x-ui caddy) > "$lab/old"
 db=$(sed -n 's!^Environment=XUI_DB_FOLDER=!!p' /etc/systemd/system/tx-panel.service)/x-ui.db
 sql() { runuser -u tx-panel -- sqlite3 -batch -bail "$db" "$1"; }
 header() { head -4 "$base/access.txt" | sha256sum; }
@@ -81,12 +87,57 @@ update --plan --site docs --ech --protocols 1,2,9
 update
 check
 echo 'Existing account and subscription preserved without the current password'
+[[ $(cd "$base"; sha256sum -c "$lab/old" 2>/dev/null | grep -c FAILED || :) == 2 ]]
+echo 'Upgraded 3X-UI 3.11.0 and Caddy 2.11.8'
+manager=/usr/local/bin/3x
+"$manager" version
+"$manager" check
+before_pid=$(systemctl show tx-panel tx-caddy -p MainPID)
+update > "$lab/result"
+grep -q '已是最新版' "$lab/result"
+[[ $(systemctl show tx-panel tx-caddy -p MainPID) == "$before_pid" ]]
+sed 's/^    VERSION=2.0.0$/    VERSION=2.0.1/' "$lab/install.sh.test" > "$lab/script-only"
+bash "$lab/script-only" --update --auto > "$lab/result"
+grep -q '仅更新管理脚本' "$lab/result"
+[[ $(systemctl show tx-panel tx-caddy -p MainPID) == "$before_pid" ]]
+echo 'No-op and script-only upgrade without restart OK'
 update --site docs --protocols 1,2,9 --ech
 check
 [[ -s $base/ech-state && $(sql 'SELECT enable FROM inbounds WHERE id=3;') == 0 ]]
 cmp "$base/www/index.html" sites/docs/index.html
 reality=$(sql "SELECT stream_settings FROM inbounds WHERE tag='in-9'" | sha256sum)
 echo 'Updated 1,2,9 with ECH and docs OK'
+printf '0\n' | "$manager" > "$lab/menu"
+"$manager" check
+"$manager" info > "$lab/info"
+"$manager" links > "$lab/links"
+"$manager" qr 1 > "$lab/qr"
+[[ -s $lab/qr ]]
+"$manager" logs > "$lab/logs"
+"$manager" status
+# Force Caddy to rotate in this disposable environment only.
+systemctl stop tx-caddy
+for meta in /var/lib/3x-caddy/tx-caddy/caddy/ech/configs/*/meta.json; do
+    jq '.created="2020-01-01T00:00:00Z"' "$meta" > "$lab/meta"
+    cat "$lab/meta" > "$meta"
+done
+cp "$base/access.txt" "$lab/pre-rotation"
+systemctl start tx-caddy
+sleep 2
+bash "$base/install.sh" --sync-cert
+! cmp -s "$lab/pre-rotation" "$base/access.txt" || exit 1
+"$manager" check
+"$manager" sync
+check
+echo 'ECH timer replay and link refresh OK'
+"$manager" backup
+"$manager" backups
+manual=$(basename /var/backups/3x-caddy/manual-*)
+"$manager" verify "$manual"
+echo bad > "/var/backups/3x-caddy/$manual/app/extra"
+if "$manager" verify "$manual"; then exit 1; fi
+rm "/var/backups/3x-caddy/$manual/app/extra"
+if "$manager" restore "$manual" <<< NO; then exit 1; fi
 echo '<!-- manual edit -->' >> "$base/www/index.html"
 cp "$base/www/index.html" "$lab/custom.html"
 update --protocols 1,2,3 --no-ech
@@ -123,3 +174,18 @@ update --protocols all --site none --no-ech
 check
 [[ $(sql 'SELECT count(*) FROM inbounds WHERE enable=1;') == 9 ]]
 echo 'All nine protocols on the original subscription OK'
+[[ $(find /var/backups/3x-caddy -mindepth 1 -maxdepth 1 -type d -name 'update-*' | wc -l) == 3 ]]
+"$manager" restore "$manual" <<< RESTORE
+check
+cmp "$base/www/index.html" sites/docs/index.html
+"$manager" check
+"$manager" service stop <<< STOP
+"$manager" service start
+sleep 3
+"$manager" check
+"$manager" uninstall --plan
+if "$manager" uninstall <<< NO; then exit 1; fi
+check
+"$manager" uninstall <<< UNINSTALL
+[[ ! -e $base && ! -e /var/lib/3x-caddy && ! -L $manager && -f /var/backups/3x-caddy/$manual/ready ]]
+echo 'Verified retention, selective restore, service management and uninstall OK'

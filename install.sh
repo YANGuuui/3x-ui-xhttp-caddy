@@ -2,6 +2,9 @@
 # 3X-UI + Caddy, Linux with systemd, Bash 5+. Keep the entry point at EOF for piped use.
 
 tx_init() {
+    VERSION=2.0.0
+    ENTRY=/usr/local/bin/3x
+    REUSE=0
     BASE=/opt/3x-caddy
     STATE=/var/lib/3x-caddy
     UNITS=/etc/systemd/system
@@ -34,6 +37,431 @@ tx_init() {
     SITE_DIR=''
     DNS_MAX=6
     DNS_DELAY=10
+}
+
+# Management commands share the installer lock and the existing subscription.
+tx_link() {
+    if [[ -L $ENTRY && $(readlink "$ENTRY") == "$BASE/install.sh" ]]; then
+        if [[ $1 == remove ]]; then rm -- "$ENTRY"; fi
+    elif [[ -e $ENTRY || -L $ENTRY ]]; then
+        printf '%s 已被占用，保留原文件。请运行 sudo bash %s/install.sh menu\n' "$ENTRY" "$BASE" >&2
+    elif [[ $1 == add ]]; then
+        mkdir -p /usr/local/bin
+        ln -s "$BASE/install.sh" "$ENTRY"
+    fi
+}
+
+tx_context() {
+    tx_inventory
+    KEYS=("${OLD_KEYS[@]}")
+    SITE=$CURRENT_SITE ECH=$CURRENT_ECH
+    tx_ports >/dev/null
+}
+
+tx_fetch_links() {
+    local n
+    for n in {1..15}; do
+        if [[ $(tx_https "$NODE" "$SUB_PATH/$SUB_ID" 2>/dev/null || :) == 200 ]]; then
+            tx_validate
+            return 0
+        fi
+        sleep 1
+    done
+    tx_die '订阅暂不可用，请检查面板和 Caddy。'
+}
+
+tx_report() {
+    {
+        head -n 4 "$BASE/access.txt"
+        if [[ $SITE != none ]]; then printf '\n网站 https://%s/  (%s)\n' "$NODE" "$SITE"; fi
+        printf '\n'
+        cat "$TMP/links"
+        printf '\n'
+    } > "$TMP/report"
+    install -m600 "$TMP/report" "$BASE/access.txt.new"
+    mv -fT "$BASE/access.txt.new" "$BASE/access.txt"
+}
+
+tx_refresh_links() {
+    MODE=update
+    tx_context
+    if ((ECH)); then tx_ech_read "$STATE/$EDGE/caddy/ech/configs"; fi
+    tx_fetch_links
+    tx_report
+}
+
+tx_status() {
+    local unit state name k
+    tx_platform /etc
+    printf '\n3X-UI + Caddy v%s  ·  %s  ·  %s\n' "$VERSION" "$PLATFORM" "$(uname -m)"
+    printf '组件目标版本   3X-UI %s   Caddy %s\n' "$XUI" "$CADDY"
+    for unit in "$PANEL" "$EDGE" tx-cert.timer; do
+        state=$(systemctl is-active "$unit" 2>/dev/null || :)
+        printf '  %-16s %s\n' "$unit" "$state"
+    done
+    name=none
+    if [[ -s $BASE/site ]]; then read -r name < "$BASE/site"; fi
+    printf '网站 %s    ECH %s\n' "$name" "$(if [[ -s $BASE/ech-state ]]; then echo 开启; else echo 关闭; fi)"
+    (
+        tx_context
+        for k in "${KEYS[@]}"; do printf '  %s\n' "${LABEL[k]}"; done
+        tx_db "SELECT printf('入站累计上传 %.2f GiB    下载 %.2f GiB',sum(up)/1073741824.0,sum(down)/1073741824.0) FROM inbounds;"
+    )
+    awk '/^MemTotal:/ {m=$2} /^MemAvailable:/ {printf "内存已用 %.0f / %.0f MiB\n",(m-$2)/1024,m/1024}' /proc/meminfo
+    df -h --output=target,avail,pcent "$BASE" "$STATE"
+}
+
+tx_result() {
+    if [[ $1 == ok ]]; then printf '[通过] %s\n' "$2"
+    else printf '[异常] %s\n' "$2"; failures=$((failures+1)); fi
+}
+
+tx_health() {
+    local failures=0 unit host status=404 stored addr
+    MODE=update PLAN=1
+    tx_context
+    printf '本机检查（公网 TCP、UDP 和客户端握手需从外部验证）\n'
+    for unit in "$PANEL" "$EDGE"; do
+        if systemctl is-active --quiet "$unit"; then tx_result ok "$unit"; else tx_result fail "$unit"; fi
+    done
+    if ((CERT || ECH)); then
+        if systemctl is-active --quiet tx-cert.timer && ! systemctl is-failed --quiet tx-cert.service; then
+            tx_result ok '证书与 ECH 同步定时器'
+        else tx_result fail '请检查 tx-cert.timer 和 tx-cert.service'; fi
+    fi
+    if [[ $(tx_db 'PRAGMA quick_check;') == ok ]]; then tx_result ok 'SQLite 数据库'; else tx_result fail 'SQLite 数据库'; fi
+    if tx_listening; then tx_result ok 'TCP / UDP 监听'; else tx_result fail '存在未监听的端口'; fi
+    for host in "$PANEL_HOST" "$NODE"; do
+        addr=$(tx_resolve "$host" || :)
+        if [[ -n $addr ]]; then tx_result ok "DNS 可解析 $host"; else tx_result fail "DNS $host"; fi
+        if timeout 10 openssl s_client -connect "$LOOP:443" -servername "$host" -verify_hostname "$host" \
+             -verify_return_error </dev/null > "$TMP/cert" 2>/dev/null &&
+             openssl x509 -in "$TMP/cert" -checkend 0 -noout >/dev/null 2>&1; then
+            tx_result ok "TLS $host $(openssl x509 -in "$TMP/cert" -enddate -noout)"
+            if [[ $host == "$NODE" && $CERT == 1 ]]; then
+                if [[ -s $TLS/node.crt && -s $TLS/node.key &&
+                      $(openssl x509 -in "$TMP/cert" -fingerprint -sha256 -noout) == "$(openssl x509 -in "$TLS/node.crt" -fingerprint -sha256 -noout)" ]]; then
+                    tx_result ok 'UDP 节点证书与在线证书一致'
+                else tx_result fail 'UDP 节点证书不同步'; fi
+            fi
+        else tx_result fail "TLS $host"; fi
+    done
+    if [[ $SITE != none ]]; then status=200; fi
+    if [[ $(tx_https "$NODE" '' || :) == "$status" ]] && { [[ $SITE == none ]] || cmp -s "$TMP/body" "$BASE/www/index.html"; }; then
+        tx_result ok "网站 $SITE · HTTP $status"
+    else tx_result fail '网站内容或状态码异常'; fi
+    if [[ $(tx_https "$PANEL_HOST" "$ADMIN_PATH/" || :) == 200 ]] && grep -qi '<html' "$TMP/body"; then
+        tx_result ok '面板登录页'
+    else tx_result fail '面板登录页'; fi
+    if ((ECH)); then
+        tx_ech_read "$STATE/$EDGE/caddy/ech/configs"
+        read -r _ _ _ stored < "$BASE/ech-state"
+        if [[ $stored == "$ECH_LIST" ]]; then
+            tx_result ok "ECH 配置一致，上次写入 $(stat -c %y "$BASE/ech-state")"
+        else tx_result fail 'ECH 配置未同步，请执行 3x sync'; fi
+    fi
+    if [[ $(tx_https "$NODE" "$SUB_PATH/$SUB_ID" || :) == 200 ]] && (tx_validate); then
+        tx_result ok "订阅覆盖 ${#KEYS[@]} 个受管入站"
+        if ! diff -q <(grep -E '^(vless|hysteria2|tuic|ss|trojan|vmess)://' "$BASE/access.txt" | sort) \
+              <(sort "$TMP/links") >/dev/null; then
+            tx_result fail '本地链接与订阅不同，请执行 3x sync'
+        fi
+    else tx_result fail '订阅内容或 ECH 参数异常'; fi
+    printf '本机检查完成，异常 %d 项。\n' "$failures"
+    ((failures == 0))
+}
+
+tx_qr() {
+    local index=${1:-0} line
+    local -a links
+    [[ $index =~ ^[0-9]{1,3}$ ]] || tx_die '请指定订阅编号 0 或链接序号。'
+    index=$((10#$index))
+    tx_refresh_links
+    mapfile -t links < "$TMP/links"
+    ((index <= ${#links[@]})) || tx_die '序号超出本次订阅范围。'
+    if ((index)); then line=${links[index-1]}; else line="https://$NODE/$SUB_PATH/$SUB_ID"; fi
+    if ! command -v qrencode >/dev/null; then
+        tx_platform /etc
+        tx_manager
+        tx_install_deps qrencode || tx_die '请从系统可信仓库安装 qrencode。也可使用 3x links。'
+    fi
+    printf '%s' "$line" | qrencode -t UTF8 -m 2 -l M
+}
+
+tx_logs() {
+    # Only disclose timestamps, units, priority and event categories by default.
+    journalctl --no-pager -u "$PANEL" -u "$EDGE" -u tx-cert.service -n 60 -o json |
+        jq -r '[((.__REALTIME_TIMESTAMP|tonumber)/1000000|floor|todate), (._SYSTEMD_UNIT//.UNIT//"-"),
+          ("p"+(.PRIORITY//"?")), ((.MESSAGE|tostring|ascii_downcase) |
+            if test("failed|error|fatal|panic") then "错误" elif test("timeout|timed out") then "超时"
+            elif test("certificate|acme") then "证书" elif test("restart|start|listen") then "启动"
+            elif test("stop|exit") then "停止" elif test("login|auth") then "认证" else "其他" end)] | @tsv'
+}
+
+tx_service() {
+    case ${1:-status} in
+        status) tx_status ;;
+        restart|start)
+            systemctl "$1" "$EDGE" "$PANEL"
+            if [[ -e $BASE/uses-node-cert || -s $BASE/ech-state ]]; then systemctl start tx-cert.timer; fi ;;
+        stop)
+            tx_confirm STOP '将停止面板、网站和节点。'
+            tx_stop_stack ;;
+        *) tx_die '用法 3x service [status|start|stop|restart]' ;;
+    esac
+}
+
+tx_confirm() {
+    local answer
+    printf '%s\n' "$2"
+    printf '输入 %s 确认，其他输入取消：' "$1"
+    read -r answer && [[ $answer == "$1" ]] || tx_die '已取消。'
+}
+
+tx_space() {
+    local dir free needed
+    needed=$(du -sk "$BASE" "$STATE" "$@" | awk '{s+=$1} END{print s+131072}')
+    for dir in "$BASE" "$STATE" "$BACKUPS"; do
+        [[ -d $dir ]] || dir=/var
+        free=$(df -Pk "$dir" | awk 'END {print $4}')
+        [[ $free =~ ^[0-9]+$ ]] && ((free >= needed)) || tx_die "$dir 可用空间不足，需预留 $needed KiB。"
+    done
+}
+
+tx_digest() (
+    cd "$1"
+    find app state units -type f -print0 | sort -z | xargs -0 -r sha256sum --
+    find app state units -type l -printf '%p\t%l\0' | sort -z | sha256sum
+    if [[ -f timer ]]; then echo timer; fi
+)
+
+tx_verify_backup() {
+    local dir name=$1
+    [[ $name =~ ^(manual|update)-[a-zA-Z0-9]{10}$ ]] || tx_die '备份名称无效。'
+    dir=$BACKUPS/$name
+    [[ ! -L $dir && -f $dir/ready && -s $dir/app/access.txt && -s $dir/units/$PANEL.service &&
+       -s $dir/units/$EDGE.service && -d $dir/state/$PANEL && -s $dir/manifest ]] ||
+        tx_die '未找到带完整性记录的 v2 备份。'
+    tx_digest "$dir" > "$TMP/checksum"
+    cmp -s "$TMP/checksum" "$dir/manifest" || tx_die '备份完整性校验失败，未执行恢复。'
+    printf '备份 %s 校验通过。\n' "$name"
+}
+
+tx_backups() {
+    local dir label
+    for dir in "$BACKUPS"/{manual,update}-*; do
+        [[ -d $dir && ! -L $dir && -f $dir/ready ]] || continue
+        label='旧版（仅手动恢复）'
+        if [[ -s $dir/manifest ]]; then label='可校验'; fi
+        printf '%-20s %s  %s  %s\n' "${dir##*/}" "$(date -r "$dir/ready" '+%F %T')" "$(du -sh "$dir" | cut -f1)" "$label"
+    done
+}
+
+tx_prune() {
+    local name count=0
+    while read -r name; do
+        [[ $name =~ ^update-[a-zA-Z0-9]{10}$ && ! -L $BACKUPS/$name && -s $BACKUPS/$name/manifest &&
+           -f $BACKUPS/$name/ready && ! -e $BACKUPS/$name/protected ]] || continue
+        count=$((count+1))
+        if ((count>3)); then
+            printf '清理旧的自动备份 %s\n' "$name"
+            rm -rf -- "${BACKUPS:?}/$name"
+        fi
+    done < <(find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -name 'update-*' -printf '%T@ %f\n' | sort -rn | cut -d' ' -f2)
+}
+
+tx_backup_manual() {
+    local dir
+    tx_context
+    tx_snapshot
+    touch "$SNAP/protected"
+    tx_start_old
+    STOPPING=0
+    dir=$BACKUPS/manual-${SNAP##*-}
+    mv -T -- "$SNAP" "$dir"
+    printf '已创建手动备份 %s，自动清理会保留此目录。\n' "$dir"
+}
+
+tx_rollback() {
+    local target=$BACKUPS/$1
+    tx_verify_backup "$1"
+    tx_context
+    tx_space "$target"
+    tx_confirm RESTORE '将恢复整个程序、网站、证书和数据库。恢复点之后的账号与流量变更仅保存在新备份中。'
+    tx_snapshot
+    tx_apply_snapshot "$target"
+    tx_start_services "$target"
+    tx_context
+    if ((ECH)); then tx_ech_read "$STATE/$EDGE/caddy/ech/configs"; fi
+    MODE=update
+    tx_fetch_links
+    local n
+    for n in {1..15}; do if tx_listening; then break; fi; sleep 1; done
+    tx_listening || tx_die '恢复后监听检查失败。'
+    [[ $(tx_https "$PANEL_HOST" "$ADMIN_PATH/") == 200 ]] || tx_die '恢复后面板检查失败。'
+    if grep -q '^tx_link ()' "$BASE/install.sh"; then tx_link add
+    else tx_link remove; printf '已还原旧版安装器，需要再次升级才能使用 3x。\n'; fi
+    rm -f "$BACKUPS/pending"
+    STOPPING=0
+    printf '已恢复 %s。恢复前的备份 %s\n' "$1" "$SNAP"
+}
+
+tx_uninstall() {
+    local user file unit
+    tx_context
+    for user in "$PANEL" "$EDGE"; do
+        [[ $(id -u "$user") != 0 && $(getent passwd "$user" | cut -d: -f6) == "$STATE/$user" &&
+           $(getent passwd "$user" | cut -d: -f7) -ef $(command -v nologin) ]] || tx_die '服务账号异常。'
+        grep -q "^User=$user$" "$UNITS/$user.service" && grep -q "^ExecStart=$BASE/" "$UNITS/$user.service" ||
+            tx_die '服务不属于本安装。'
+    done
+    [[ ! -L $STATE && ! -L $BASE && -f $BASE/configured ]] || tx_die '目录异常。'
+    (
+        shopt -s dotglob nullglob
+        for file in "$BASE"/*; do
+            case ${file##*/} in
+                Caddyfile|access.txt|caddy|configured|ech-state|geo*.dat|install.sh|node|site|tls|uses-node-cert|www|x-ui|xray-linux-*|components) ;;
+                *) tx_die '安装目录存在额外文件，请先移出再卸载。' ;;
+            esac
+        done
+        for file in "$STATE"/*; do
+            [[ $file == "$STATE/$PANEL" || $file == "$STATE/$EDGE" ]] || tx_die '状态目录存在额外文件。'
+        done
+    )
+    printf '将停用并删除 tx-panel、tx-caddy、tx-cert 及专用账号和 3x。\n将删除 %s 和 %s，保留 %s 下的完整备份。\n' "$BASE" "$STATE" "$BACKUPS"
+    if [[ ${1:-} == --plan ]]; then return 0; fi
+    tx_confirm UNINSTALL '包括当前数据库、证书、网站和链接。请先保存必要的信息。'
+    tx_snapshot
+    touch "$SNAP/protected"
+    tx_verify_backup "${SNAP##*/}"
+    STOPPING=0
+    mv -T "$SNAP" "$BACKUPS/manual-${SNAP##*-}"
+    rm -f "$BACKUPS/pending"
+    systemctl disable "$PANEL" "$EDGE"
+    if [[ -f $UNITS/tx-cert.timer ]]; then systemctl disable tx-cert.timer; fi
+    for unit in "$PANEL.service" "$EDGE.service" tx-cert.service tx-cert.timer; do rm -f -- "$UNITS/$unit"; done
+    systemctl daemon-reload
+    tx_link remove
+    for user in "$PANEL" "$EDGE"; do userdel "$user"; done
+    rm -rf -- /opt/3x-caddy /var/lib/3x-caddy
+    printf '已卸载，完整备份保留在 %s/manual-%s。\n' "$BACKUPS" "${SNAP##*-}"
+}
+
+tx_menu() {
+    local choice arg
+    while :; do
+        bash "$BASE/install.sh" status || printf '状态读取失败，请检查服务或备份。\n'
+        printf '%s\n' \
+            '────────────────────────────────────────────' \
+            ' 1  面板与订阅（含初始密码）   2  最新节点链接' \
+            ' 3  订阅或节点二维码           4  协议、网站与 ECH' \
+            ' 5  一键健康检查               6  同步证书与链接' \
+            ' 7  预览更新                   8  保留配置升级' \
+            ' 9  创建备份                  10  查看与校验备份' \
+            '11  恢复指定备份              12  服务管理' \
+            '13  日志摘要                  14  安全卸载' \
+            ' 0  退出'
+        read -rp '请选择：' choice || return 0
+        arg=''
+        case $choice in
+            0) return 0 ;;
+            1) set -- info ;;
+            2) set -- links ;;
+            3) read -rp '输入 0 显示订阅，或输入节点序号：' arg; set -- qr "${arg:-0}" ;;
+            4) set -- configure ;;
+            5) set -- check ;;
+            6) set -- sync ;;
+            7) set -- preview ;;
+            8) set -- update ;;
+            9) read -rp '备份会短暂停服，继续？[y/N] ' arg; [[ ${arg,,} == y ]] || continue; set -- backup ;;
+            10) bash "$BASE/install.sh" backups || continue
+                read -rp '输入要校验的备份名称，回车返回：' arg; [[ -n $arg ]] || continue; set -- verify "$arg" ;;
+            11) bash "$BASE/install.sh" backups || continue
+                read -rp '输入要恢复的备份名称：' arg; [[ -n $arg ]] || continue; set -- restore "$arg" ;;
+            12) read -rp '操作 start / stop / restart / status：' arg; set -- service "${arg:-status}" ;;
+            13) set -- logs ;;
+            14) set -- uninstall ;;
+            *) printf '请输入菜单中的编号。\n'; continue ;;
+        esac
+        bash "$BASE/install.sh" "$@" || printf '操作未完成。\n'
+        [[ -f $BASE/install.sh ]] && grep -q '^tx_link ()' "$BASE/install.sh" || return 0
+        read -rp '回车返回菜单…' arg || return 0
+    done
+}
+
+tx_manage() {
+    set +x
+    set -Eeuo pipefail
+    umask 077
+    export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+    tx_init
+    TLS=$BASE/tls MODE=manage AUTO=1
+    local op=$1 arg=${2:-}
+    case $op in
+        version) printf '3x v%s · 3X-UI %s · Caddy %s\n' "$VERSION" "$XUI" "$CADDY"; return 0 ;;
+        help) printf '%s\n' '3x menu | status | check | sync | info | links | qr [序号] | logs' \
+            '3x configure | preview | update [--protocols 1,2,9] [--site docs] [--ech|--no-ech]' \
+            '3x service [start|stop|restart|status] | backup | backups | verify 名称 | restore 名称 | uninstall [--plan]'; return 0 ;;
+    esac
+    ((EUID == 0)) || tx_die '请用 sudo 运行。'
+    [[ -f $BASE/configured && -f $BASE/access.txt && ! -L $BASE && ! -L $STATE ]] || tx_die '找不到完整安装。'
+    cd /
+    case $op in
+        menu) tx_menu; return 0 ;;
+        preview) tx_latest --update --auto --plan; return 0 ;;
+        update) shift; tx_latest --update --auto "$@"; return 0 ;;
+        configure) tx_main --update; return 0 ;;
+    esac
+    exec 9>/run/3x-caddy.lock
+    flock -n 9 || tx_die '另一个管理任务正在运行。'
+    TMP=$(mktemp -d /run/tx-setup.XXXXXXXXXX)
+    trap tx_cleanup EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if [[ -e $BACKUPS/pending && $op != logs && $op != backups && $op != status ]]; then
+        tx_die '升级未完成，请用 --update 恢复。'
+    fi
+    case $op in
+        status) tx_status ;;
+        check) tx_health ;;
+        sync) read -r NODE < "$BASE/node"; tx_renew; tx_refresh_links; printf '证书、ECH 与链接已检查并同步。\n' ;;
+        info) printf '仅在私密终端查看，初始密码可能已修改。\n'; head -n 4 "$BASE/access.txt" ;;
+        links) tx_refresh_links; cat -n "$TMP/links" ;;
+        qr) tx_qr "${arg:-0}" ;;
+        backup) tx_backup_manual ;;
+        backups) tx_backups ;;
+        verify) tx_verify_backup "$arg" ;;
+        restore) tx_rollback "$arg" ;;
+        service) tx_service "$arg" ;;
+        logs) tx_logs ;;
+        uninstall) [[ $# == 1 || ( $# == 2 && $arg == --plan ) ]] || tx_die '请用 3x uninstall [--plan]'; tx_uninstall "$arg" ;;
+        *) tx_die '未知操作，请运行 3x help。' ;;
+    esac
+}
+
+tx_entry() {
+    case ${1:-} in
+        --update|--upgrade) tx_latest "$@" ;;
+        --*|-h) tx_main "$@" ;;
+        '') tx_manage menu ;;
+        *) tx_manage "$@" ;;
+    esac
+}
+
+tx_reuse() {
+    local key=$1
+    [[ -f $BASE/components && ! -L $BASE/components && $(head -n 1 "$BASE/components") == "$key" ]] || return 1
+    (cd "$BASE" && tail -n +2 components | sha256sum --status --strict -c -) || return 1
+    [[ -x $BASE/caddy && -x $BASE/x-ui && -x $BASE/xray-linux-$ARCH ]]
+}
+
+tx_fast_update() {
+    [[ $REUSE == 1 && $SITE_SET == 0 && $ECH == "$CURRENT_ECH" && ${KEYS[*]} == "${OLD_KEYS[*]}" ]] || return 1
+    cmp -s "$TMP/Caddyfile" "$BASE/Caddyfile" || return 1
+    cmp -s <(tx_unit "$EDGE") "$UNITS/$EDGE.service" || return 1
+    cmp -s <(tx_unit "$PANEL" "$STATE/$PANEL/$JOB") "$UNITS/$PANEL.service" || return 1
+    return 0
 }
 
 tx_die() { printf '错误：%s\n' "$*" >&2; exit 1; }
@@ -431,7 +859,7 @@ tx_deps() {
     local -a missing=()
     local -A packages=(
         [curl]=curl [openssl]=openssl [jq]=jq [tar]=tar [gzip]=gzip [awk]=gawk
-        [find]=findutils [cmp]=diffutils [grep]=grep [sed]=sed
+        [find]=findutils [xargs]=findutils [diff]=diffutils [cmp]=diffutils [grep]=grep [sed]=sed
         [flock]=util-linux [runuser]=util-linux [nologin]=util-linux
     )
     case $FAMILY in
@@ -439,7 +867,7 @@ tx_deps() {
         rpm) packages+=([sqlite3]=sqlite [htpasswd]=httpd-tools [ss]=iproute [ip]=iproute [useradd]=shadow-utils [getent]=glibc-common) ;;
         arch) packages+=([sqlite3]=sqlite [htpasswd]=apache [ss]=iproute2 [ip]=iproute2 [useradd]=shadow [getent]=glibc) ;;
     esac
-    for cmd in base64 chmod chown cp cut date head id install ln mktemp mv od realpath rm sha256sum sort stat tail timeout tr uname wc; do
+    for cmd in df du readlink base64 chmod chown cp cut date head id install ln mktemp mv od realpath rm sha256sum sort stat tail timeout tr uname wc; do
         packages[$cmd]=coreutils
     done
     if ! tx_trust_store; then missing+=(ca-certificates); fi
@@ -553,7 +981,7 @@ tx_download() {
 }
 
 tx_packages() {
-    local arch xhash chash p
+    local arch xhash chash p key
     tx_machine "$(uname -m)"
     arch=$ARCH
     case $arch in
@@ -564,6 +992,13 @@ tx_packages() {
             xhash=0c86dbb958849a92f0c80203267b74055cb1783066fba5570784ab30b82d10c3
             chash=5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165 ;;
     esac
+    key="$XUI $CADDY $arch $xhash $chash"
+    if [[ ${MODE:-} == update ]] && tx_reuse "$key"; then
+        REUSE=1
+        mkdir "$TMP/release"
+        printf '3X-UI、Xray、数据文件及 Caddy 摘要匹配，跳过下载。\n'
+        return 0
+    fi
     tx_download "https://github.com/MHSanaei/3x-ui/releases/download/v$XUI/x-ui-linux-$arch.tar.gz" "$TMP/ui.tgz" "$xhash"
     tx_download "https://github.com/caddyserver/caddy/releases/download/v$CADDY/caddy_${CADDY}_linux_${arch}.tar.gz" "$TMP/caddy.tgz" "$chash"
     mkdir "$TMP/release"
@@ -572,6 +1007,7 @@ tx_packages() {
     tar -xzf "$TMP/caddy.tgz" -C "$TMP" --no-same-owner caddy
     install -m755 "$TMP/caddy" "$TMP/x-ui/x-ui" "$TMP/x-ui/bin/xray-linux-$arch" "$TMP/release/"
     for p in "$TMP"/x-ui/bin/*.dat; do install -m644 "$p" "$TMP/release/"; done
+    (cd "$TMP/release"; printf '%s\n' "$key"; sha256sum x-ui xray-linux-* caddy ./*.dat) > "$TMP/release/components"
 }
 
 tx_caddyfile() {
@@ -949,7 +1385,9 @@ SELECT count(*) FROM hosts WHERE id IN ($ids) AND address='$NODE' AND port=443 A
 COMMIT;
 SQL
     )
-    [[ $count =~ ^[1-9][0-9]*$ ]] || tx_die '未找到可更新的 ECH 主机记录，请检查面板中的手动改动。'
+    local -a expected
+    IFS=, read -ra expected <<< "$ids"
+    [[ $count == "${#expected[@]}" ]] || tx_die '未找到可更新的 ECH 主机记录，请检查面板中的手动改动。'
 }
 
 tx_renew() {
@@ -963,6 +1401,7 @@ tx_renew() {
     if [[ $old != "$ECH_LIST" ]]; then
         tx_ech_refresh "$STATE/$PANEL/$job/x-ui.db" "$ids" "$old" "$ECH_LIST"
         systemctl try-restart "$PANEL"
+        tx_refresh_links
         printf '%s %s %s %s\n' "$PANEL_HOST" "$job" "$ids" "$ECH_LIST" > "$BASE/ech-state.new"
         mv -f "$BASE/ech-state.new" "$BASE/ech-state"
     fi
@@ -1066,6 +1505,7 @@ tx_update_choices() {
         ECH_SET=1
     fi
     tx_ech_choice
+    printf '管理脚本 v%s，当前安装 %s\n' "$VERSION" "$(if [[ -r $BASE/install.sh ]] && grep -q '^    VERSION=' "$BASE/install.sh"; then sed -n 's/^    VERSION=\([0-9.]*\).*/v\1/p' "$BASE/install.sh"; else echo 旧版; fi)"
     printf '目标版本 3X-UI %s · Caddy %s\n面板 %s，节点 %s\n' "$XUI" "$CADDY" "$PANEL_HOST" "$NODE"
     printf '网站 %s → %s（%s）\n' "$CURRENT_SITE" "$SITE" "$(if ((SITE_SET)); then echo 替换; else echo 保留; fi)"
     NEW_KEYS=()
@@ -1099,6 +1539,7 @@ tx_stop_stack() {
 tx_snapshot() {
     local unit
     install -d -m700 "$BACKUPS"
+    tx_space
     SNAP=$(mktemp -d "$BACKUPS/update-XXXXXXXXXX")
     printf '备份位置 %s\n' "$SNAP"
     mkdir "$SNAP/units"
@@ -1112,15 +1553,20 @@ tx_snapshot() {
     tx_stop_stack
     cp -a -- "$STATE" "$SNAP/state"
     [[ $(tx_db 'PRAGMA quick_check;') == ok ]] || tx_die '面板数据库检查失败。'
+    tx_digest "$SNAP" > "$SNAP/manifest"
     touch "$SNAP/ready"
 }
 
-tx_start_old() {
+tx_start_services() {
     systemctl daemon-reload
     systemctl start "$EDGE" "$PANEL"
-    if [[ -f $SNAP/timer ]]; then systemctl enable --now tx-cert.timer; fi
+    if [[ -f $1/timer ]]; then systemctl enable --now tx-cert.timer; fi
     systemctl is-active --quiet "$EDGE"
     systemctl is-active --quiet "$PANEL"
+}
+
+tx_start_old() {
+    tx_start_services "$SNAP"
     rm -f "$BACKUPS/pending"
 }
 
@@ -1133,25 +1579,30 @@ tx_restore_dir() {
     rm -rf -- "$tmp"
 }
 
+tx_apply_snapshot() {
+    local unit SNAP=$1
+    tx_stop_stack
+    if [[ -f $UNITS/tx-cert.timer ]]; then systemctl disable tx-cert.timer; fi
+    tx_restore_dir "$SNAP/app" "$BASE"
+    tx_restore_dir "$SNAP/state" "$STATE"
+    for unit in "$PANEL.service" "$EDGE.service" tx-cert.timer tx-cert.service; do
+        if [[ -f $SNAP/units/$unit ]]; then
+            cp -a -- "$SNAP/units/$unit" "$UNITS/$unit"
+        else
+            rm -f -- "$UNITS/$unit"
+        fi
+    done
+}
+
 tx_restore() {
-    local name unit
+    local name
     read -r name < "$BACKUPS/pending"
     [[ $name =~ ^update-[A-Za-z0-9]{10}$ ]] || tx_die '无效的恢复目录。'
     SNAP=$BACKUPS/$name
     if [[ -f $SNAP/ready ]]; then
         [[ -d $SNAP/state/$PANEL && -s $SNAP/app/access.txt ]] || tx_die '找不到完整备份。'
         printf '正在从 %s 恢复升级前的配置…\n' "$SNAP" >&2
-        tx_stop_stack
-        if [[ -f $UNITS/tx-cert.timer ]]; then systemctl disable tx-cert.timer; fi
-        tx_restore_dir "$SNAP/app" "$BASE"
-        tx_restore_dir "$SNAP/state" "$STATE"
-        for unit in "$PANEL.service" "$EDGE.service" tx-cert.timer tx-cert.service; do
-            if [[ -f $SNAP/units/$unit ]]; then
-                cp -a -- "$SNAP/units/$unit" "$UNITS/$unit"
-            else
-                rm -f -- "$UNITS/$unit"
-            fi
-        done
+        tx_apply_snapshot "$SNAP"
     fi
     tx_start_old
     printf '已恢复旧服务。\n' >&2
@@ -1193,15 +1644,20 @@ tx_update_stage() {
         )
         ( KEYS=("${ordered[@]}" "${NEW_KEYS[@]}"); tx_caddyfile live ) > "$TMP/Caddyfile"
     fi
-    "$TMP/release/caddy" adapt --config "$TMP/Caddyfile" --adapter caddyfile >/dev/null 2>"$TMP/adapt.log" ||
+    local binary=$TMP/release/caddy
+    if ((REUSE)); then binary=$BASE/caddy; fi
+    "$binary" adapt --config "$TMP/Caddyfile" --adapter caddyfile >/dev/null 2>"$TMP/adapt.log" ||
         tx_die '升级后的 Caddy 配置检查失败。'
 }
 
 tx_update_files() {
     local f
-    for f in "$TMP"/release/{x-ui,caddy,xray-linux-*,*.dat,install.sh}; do
-        mv -fT -- "$f" "$BASE/${f##*/}"
-    done
+    if ((!REUSE)); then
+        for f in "$TMP"/release/{x-ui,caddy,xray-linux-*,*.dat,components}; do
+            mv -fT -- "$f" "$BASE/${f##*/}"
+        done
+    fi
+    mv -fT "$TMP/release/install.sh" "$BASE/install.sh"
     if ((SITE_SET)); then
         if [[ -d $BASE/www ]]; then mv -T "$BASE/www" "$TMP/previous-www"; fi
         if [[ $SITE != none ]]; then mv -T "$TMP/release/www" "$BASE/www"; fi
@@ -1318,14 +1774,7 @@ tx_update_verify() {
     elif [[ -f $UNITS/tx-cert.timer ]]; then
         systemctl disable --now tx-cert.timer
     fi
-    {
-        head -n 4 "$BASE/access.txt"
-        if [[ $SITE != none ]]; then printf '\n网站 https://%s/  (%s)\n' "$NODE" "$SITE"; fi
-        printf '\n'
-        cat "$TMP/links"
-        printf '\n'
-    } > "$TMP/report"
-    install -m600 "$TMP/report" "$BASE/access.txt"
+    tx_report
 }
 
 tx_update() {
@@ -1338,6 +1787,16 @@ tx_update() {
     tx_update_choices
     (( ! PLAN )) || return 0
     tx_update_stage
+    if tx_fast_update; then
+        if cmp -s "$TMP/release/install.sh" "$BASE/install.sh"; then
+            printf '已是最新版，配置未变化，未重启服务。\n'
+        else
+            mv -fT "$TMP/release/install.sh" "$BASE/install.sh"
+            printf '仅更新管理脚本，未重启服务。\n'
+        fi
+        tx_link add
+        return 0
+    fi
     tx_snapshot
     tx_update_files
     tx_add_protocols
@@ -1345,6 +1804,8 @@ tx_update() {
     tx_update_verify
     rm -f "$BACKUPS/pending"
     STOPPING=0
+    tx_link add
+    tx_prune
     printf '升级完成。请在客户端刷新原订阅。记录文件 %s/access.txt，备份 %s\n' "$BASE" "$SNAP"
 }
 
@@ -1355,11 +1816,16 @@ tx_latest() (
     umask 077
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
     ((EUID == 0)) || tx_die '请通过 root 或 sudo 运行。'
-    local installer
-    installer=$(mktemp /run/tx-latest.XXXXXXXXXX)
-    trap 'rm -f -- "$installer"' EXIT
+    local dir installer url hash
+    dir=$(mktemp -d /run/tx-latest.XXXXXXXXXX)
+    installer=$dir/install.sh
+    trap 'rm -rf -- "$dir"' EXIT
+    url=https://github.com/YANGuuui/3x-ui-xhttp-caddy/releases/latest/download
     curl -qfsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 --max-time 120 \
-        https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh -o "$installer"
+        "$url/SHA256SUMS" -o "$dir/sums"
+    hash=$(awk '$2=="install.sh" {print $1}' "$dir/sums")
+    [[ $hash =~ ^[a-f0-9]{64}$ ]] || tx_die '没有找到有效的发布摘要。'
+    tx_download "$url/install.sh" "$installer" "$hash"
     bash -n "$installer"
     grep -q '^tx_update() {' "$installer" || tx_die '下载的安装器不支持升级。'
     bash "$installer" "$@"
@@ -1379,8 +1845,13 @@ tx_write_script() {
             tx_https tx_sync tx_save tx_load tx_activate tx_start_panel tx_listening tx_validate \
             tx_db tx_inventory tx_update_choices tx_stop_stack tx_snapshot tx_start_old tx_restore_dir \
             tx_restore tx_update_stage tx_update_files tx_add_protocols tx_update_selection \
-            tx_update_verify tx_update tx_latest tx_write_script tx_deploy tx_main
-        printf '%s\n' 'case ${1:-} in' '  --update|--upgrade) tx_latest "$@" ;;' '  *) tx_main "$@" ;;' 'esac'
+            tx_update_verify tx_update tx_latest tx_write_script tx_deploy tx_main \
+            tx_link tx_context tx_fetch_links tx_report tx_refresh_links tx_status \
+            tx_result tx_health tx_qr tx_logs tx_service tx_confirm \
+            tx_space tx_digest tx_verify_backup tx_backups tx_prune tx_backup_manual \
+            tx_rollback tx_uninstall tx_menu tx_manage tx_entry tx_reuse \
+            tx_fast_update tx_apply_snapshot tx_start_services
+        printf '%s\n' 'tx_entry "$@"'
     } > "$TMP/release/install.sh"
     bash -n "$TMP/release/install.sh"
     chmod 700 "$TMP/release/install.sh"
@@ -1559,6 +2030,8 @@ tx_deploy() {
     } > "$TMP/report"
     install -m600 "$TMP/report" "$BASE/access.txt"
     rm -f -- "$BASE/pending"
+    tx_link add
+    printf '管理命令 sudo 3x，健康检查 sudo 3x check。\n'
     printf '\n本机 HTTPS、订阅及端口检查通过。请用外部客户端验证公网连接。\n仅 root 可读的安装记录：%s/access.txt\n\n' "$BASE"
     cat "$BASE/access.txt"
 }
@@ -1589,7 +2062,8 @@ tx_main() {
                     '  [--site blog|gallery|docs|custom|none] [--site-dir /path/to/public]' \
                     'bash install.sh --detect  # 只读检测系统、包管理器和防火墙' \
                     'bash install.sh --update [--auto] [--protocols 1,2,9] [--site docs] [--ech|--no-ech] [--plan]' \
-                    'bash /opt/3x-caddy/install.sh --resume'
+                    'bash /opt/3x-caddy/install.sh --resume' \
+                    '安装后运行 sudo 3x 或 sudo 3x help'
                 return 0 ;;
             *) tx_die "不支持的参数 $1" ;;
         esac
