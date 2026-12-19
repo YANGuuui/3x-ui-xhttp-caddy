@@ -221,11 +221,18 @@ tx_confirm() {
 }
 
 tx_space() {
-    local dir free needed
+    local dir free needed sizes attempt
     if awk '$5 ~ /^\/(opt|var\/lib)\/3x-caddy(\/|$)/ {found=1} END{exit !found}' /proc/self/mountinfo; then
         tx_die '安装或状态目录下存在挂载点，不能安全地替换目录。'
     fi
-    needed=$(du -sk "$BASE" "$STATE" "$@" | awk '{s+=$1} END{print s+131072}')
+    # The running panel atomically replaces temporary configuration files.
+    # Never use a partial du result if one disappeared during traversal.
+    for attempt in 1 2 3; do
+        if sizes=$(du -sk "$BASE" "$STATE" "$@" 2>/dev/null); then break; fi
+        ((attempt < 3)) || tx_die '无法完整统计安装目录大小，请检查文件权限、磁盘和面板运行状态。'
+        sleep 1
+    done
+    needed=$(awk '{s+=$1} END{printf "%.0f",s+131072}' <<< "$sizes")
     for dir in "$BASE" "$STATE" "$BACKUPS"; do
         [[ -d $dir ]] || dir=/var
         free=$(df -Pk "$dir" | awk 'END {print $4}')
@@ -482,7 +489,7 @@ tx_move_export() (
     set -euo pipefail
     umask 077
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
-    local base=/opt/3x-caddy state=/var/lib/3x-caddy dir job work file db link
+    local base=/opt/3x-caddy state=/var/lib/3x-caddy dir job work file db link attempt
     ((EUID == 0)) || { echo '旧机需要 root 或免密 sudo。' >&2; exit 1; }
     exec 8>/run/3x-caddy.lock
     flock -n 8 || { echo '旧机管理任务正在执行。' >&2; exit 1; }
@@ -498,13 +505,20 @@ tx_move_export() (
     trap 'rm -rf -- "$work"' EXIT
     trap 'exit 1' HUP INT TERM
     cd "$work"
-    mkdir app state
+    mkdir app
     printf '%s\n' "$job" > job
     head -n 1 "$base/components" | cut -d' ' -f1,2 > versions
     for file in access.txt node Caddyfile site www tls ech-state uses-node-cert configured; do
         if [[ -e $base/$file ]]; then cp -a -- "$base/$file" app/; fi
     done
-    cp -a -- "$state/tx-caddy" "$state/tx-panel" state/
+    # Discard partial copies if a live file vanished, then start with an empty directory.
+    for attempt in 1 2 3; do
+        mkdir state
+        if cp -a -- "$state/tx-caddy" "$state/tx-panel" state/ 2>copy-error; then break; fi
+        if ((attempt == 3)); then cat copy-error >&2; exit 1; fi
+        rm -rf -- "${work:?}/state"
+        sleep 1
+    done
     db=state/tx-panel/$job/x-ui.db
     # Rebuild only the installer's per-architecture symlinks on the destination.
     while IFS= read -r -d '' link; do

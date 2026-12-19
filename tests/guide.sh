@@ -62,6 +62,21 @@ if bash install.sh --auto --plan --domains panel.example.com panel.example.com >
 if bash install.sh --plan --auto --domains p.example.com n.example.com --ech --no-ech >/dev/null 2>&1; then exit 1; fi
 if bash install.sh --detect --site docs >/dev/null 2>&1; then exit 1; fi
 if bash install.sh --resume --domains panel.example.com node.example.com >/dev/null 2>&1; then exit 1; fi
+if [[ $(uname -s) == Linux ]]; then
+    (
+        # Simulate deletion during the first walk. Its partial size must not leak into the retry.
+        du() {
+            if [[ ! -f $lab/walk ]]; then touch "$lab/walk"; echo '999999999 partial'; return 1; fi
+            echo '200 complete'
+        }
+        df() { echo 'fs 200000 50000 150000 25% /'; }
+        sleep() { :; }
+        tx_space
+        [[ -e $lab/walk ]]
+        du() { echo '1 partial'; return 1; }
+        if (tx_space) >/dev/null 2>&1; then exit 1; fi
+    )
+fi
 # Exercise the real curl | bash input path with an independent controlling TTY.
 if [[ $(uname -s) == Linux ]] && command -v script >/dev/null; then
     printf 'panel.example.com\nnode.example.com\n' |
