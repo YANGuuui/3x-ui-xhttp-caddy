@@ -57,15 +57,16 @@ mkdir "$CACHE"
 # Supply the key to the unprivileged Caddy user after the install creates it.
 sed -i '/^    tx_services$/a\    dest=$STATE/$EDGE/caddy/certificates/test/$NODE\n    install -o "$EDGE" -g "$EDGE" -m700 -d "$STATE/$EDGE/caddy" "$dest"\n    for ext in crt key; do install -o "$EDGE" -g "$EDGE" -m600 "${CACHE%/*}/node.$ext" "$dest/$NODE.$ext"; done' "$lab/original.test"
 # Avoid writing credentials to the CI log.
-bash "$lab/original.test" --auto --domains panel.example.com node.example.com > "$lab/report"
-echo 'Original 1,2,3 install OK'
+bash "$lab/original.test" --auto --protocols 1,2 --domains panel.example.com node.example.com > "$lab/report"
+echo 'Original 1,2 install OK'
 (cd "$base"; sha256sum x-ui caddy) > "$lab/old"
 db=$(sed -n 's!^Environment=XUI_DB_FOLDER=!!p' /etc/systemd/system/tx-panel.service)/x-ui.db
 sql() { runuser -u tx-panel -- sqlite3 -batch -bail "$db" "$1"; }
 header() { head -4 "$base/access.txt" | sha256sum; }
+original_ids=1,2
 identity() {
     sql "SELECT username,password FROM users; SELECT email,sub_id,uuid,auth,password FROM clients;
-         SELECT id,port,stream_settings FROM inbounds WHERE id IN (1,2,3);" | sha256sum
+         SELECT id,port,stream_settings FROM inbounds WHERE id IN ($original_ids);" | sha256sum
 }
 systemctl stop tx-panel
 hash=$(openssl rand -hex 22 | htpasswd -niBC 10 updated | cut -d: -f2)
@@ -101,6 +102,11 @@ bash "$lab/script-only" --update --auto > "$lab/result"
 grep -q '仅更新管理脚本' "$lab/result"
 [[ $(systemctl show tx-panel tx-caddy -p MainPID) == "$before_pid" ]]
 echo 'No-op and script-only upgrade without restart OK'
+# Add TUIC with 3.12, then test preservation and reactivation of all three.
+update --protocols 1,2,3
+check
+original_ids=1,2,3
+before=$(identity)
 update --site docs --protocols 1,2,9 --ech
 check
 [[ -s $base/ech-state && $(sql 'SELECT enable FROM inbounds WHERE id=3;') == 0 ]]
