@@ -796,6 +796,7 @@ tx_ech_choice() {
     elif (( ECH )); then
         tx_die 'ECH 需要至少选择一个通过 Caddy 的 TLS 节点（1、4、5、6 或 7）。'
     fi
+    if [[ ${MODE:-} == install || ${MODE:-} == plan ]]; then return 0; fi
     if ((ECH)); then
         printf 'ECH 开启（实验功能）。外层 SNI 为 %s，使用 TLS 1.3，客户端需支持订阅中的 ech 参数。\n' "$PANEL_HOST"
     else
@@ -855,7 +856,6 @@ tx_site_choice() {
             tx_die '--site-dir 仅可配合 --site custom 使用。'
         fi
         if [[ ${MODE:-} == update ]]; then SITE_SET=1; fi
-        printf '节点域名首页：%s\n' "$SITE"
         return 0
     done
 }
@@ -932,7 +932,7 @@ tx_read() {
 }
 
 tx_welcome() {
-    local choice state=fresh
+    local choice state=fresh default=0
     tx_input
     printf '\n3X-UI + Caddy  ·  v%s\n\n' "$VERSION"
     if [[ -f $BACKUPS/pending ]]; then
@@ -946,6 +946,7 @@ tx_welcome() {
         printf '%s\n' '已安装，现有配置会保留。' \
             '  1  查看本机健康状态' '  2  预览升级与当前配置' '  3  升级或重新配置' '  4  打开管理菜单'
     else
+        default=1
         printf '%s\n' '  1  快速安装   仅需两个域名，随机生成面板账号和密码' \
             '     XHTTP + TLS、Hysteria2、REALITY + Vision，博客首页，ECH 关闭' \
             '  2  自定义安装   选择协议、网站、ECH 和面板凭据' \
@@ -954,8 +955,8 @@ tx_welcome() {
     fi
     printf '  0  退出\n'
     while :; do
-        tx_read choice '请选择 [0]：'
-        case "$state:${choice:-0}" in
+        tx_read choice "请选择 [$default]："
+        case "$state:${choice:-$default}" in
             *:0) printf '已退出。\n'; exit 0 ;;
             fresh:1) AUTO=1; return ;;
             fresh:2) return ;;
@@ -1010,12 +1011,18 @@ tx_ask_domains() {
 }
 
 tx_protocol_prompt() {
-    local default=$1 k mark
+    local default=$1 k mark port
     printf '\n协议选择  ·  * 表示回车采用的选项\n'
     for k in {1..9}; do
         mark=' '
         if [[ " ${default//,/ } " == *" $k "* ]]; then mark='*'; fi
-        printf '  %s %d  %s\n' "$mark" "$k" "${LABEL[k]}"
+        case $k in
+            2|3) port="UDP ${PORT[k]}" ;;
+            8) port="TCP + UDP ${PORT[k]}" ;;
+            9) port="TCP ${PORT[k]}" ;;
+            *) port='TCP 443' ;;
+        esac
+        printf '  %s %d  %-22s %s\n' "$mark" "$k" "${LABEL[k]}" "$port"
     done
     if [[ ${MODE:-} == update ]]; then
         printf '请选择最终要启用的全部协议。未选中的原入站会停用，数据仍保留。\n'
@@ -1057,11 +1064,19 @@ tx_credentials() {
 }
 
 tx_summary() {
-    local k
+    local k title
+    case $SITE in
+        blog) title='山邮 · 轻量博客' ;;
+        gallery) title='远地点 · 影像画廊' ;;
+        docs) title='色纸 · CSS 手册' ;;
+        custom) title=自定义静态网站 ;;
+        none) title='关闭，首页返回 404' ;;
+    esac
     printf '\n── 安装清单 ──\n'
-    printf '面板  %s\n节点  %s\n网站  %s\n' "$PANEL_HOST" "$NODE" "$SITE"
+    printf '面板  %s\n节点  %s\n网站  %s (%s)\n' "$PANEL_HOST" "$NODE" "$title" "$SITE"
     if [[ $SITE == custom ]]; then printf '公开目录  %s\n' "$SITE_DIR"; fi
-    if ((ECH)); then printf 'ECH   开启\n'; else printf 'ECH   关闭\n'; fi
+    if ((ECH)); then printf 'ECH   开启（实验功能），外层域名 %s，需兼容客户端并定期刷新订阅\n' "$PANEL_HOST"
+    else printf 'ECH   关闭\n'; fi
     for k in "${KEYS[@]}"; do printf '  + %s\n' "${LABEL[k]}"; done
     tx_ports
     printf '请在云安全组和本机防火墙放行以上端口，保留 SSH。脚本不会修改防火墙。\n'
@@ -1362,7 +1377,17 @@ tx_dns_check() {
         b=$(tx_resolve "$NODE") || b=''
         printf 'DNS [%d/%d] %s → %s，%s → %s\n' "$n" "$DNS_MAX" "$PANEL_HOST" \
             "${a:-未解析}" "$NODE" "${b:-未解析}"
-        if tx_dns_pair "$a" "$b"; then return 0; fi
+        if tx_dns_pair "$a" "$b"; then
+            if ips=$(tx_local_ips 2>/dev/null) && [[ -n $ips ]]; then
+                while IFS= read -r addr; do
+                    if ! grep -Fxq -- "$addr" <<< "$ips"; then
+                        printf '提示：解析结果 %s 未出现在本机网卡上。若未使用 NAT，请核对 A / AAAA 记录和 CDN 状态。\n' "$addr"
+                        break
+                    fi
+                done <<< "$a"$'\n'"$b"
+            fi
+            return 0
+        fi
         if ((n>=3)); then
             printf '连续解析异常，用 Cloudflare 公共 DNS 复核两个域名（不修改系统 DNS）…\n'
             if pa=$(tx_public_dns "$PANEL_HOST" 2>/dev/null) &&
@@ -2516,8 +2541,12 @@ tx_main() {
         case $1 in
             --version) printf '3x v%s · 3X-UI %s · Caddy %s\n' "$VERSION" "$XUI" "$CADDY"; return 0 ;;
             --auto) AUTO=1 ;;
-            --ech) ECH=1; ECH_SET=1 ;;
-            --no-ech) ECH=0; ECH_SET=1 ;;
+            --ech|--no-ech)
+                if ((ECH_SET)) && [[ ( $1 == --ech && $ECH == 0 ) || ( $1 == --no-ech && $ECH == 1 ) ]]; then
+                    tx_die '--ech 和 --no-ech 不能同时使用。'
+                fi
+                if [[ $1 == --ech ]]; then ECH=1; else ECH=0; fi
+                ECH_SET=1 ;;
             --migrate) [[ $MODE == install ]] || tx_die '操作模式冲突。'; MODE=migrate ;;
             --from) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少旧机地址。'; MOVE_FROM=$2; shift ;;
             --ssh-port) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少端口。'; MOVE_SSH_PORT=$2; shift ;;

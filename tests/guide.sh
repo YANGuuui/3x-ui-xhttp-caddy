@@ -12,7 +12,7 @@ reset_guide() {
 }
 reset_guide
 mkdir "$BASE" "$BACKUPS"
-tx_welcome <<< $'x\n1' > "$lab/welcome"
+tx_welcome <<< $'x\n' > "$lab/welcome"
 [[ $AUTO == 1 && $MODE == install && -z $SELECTION && ! -e $STATE ]]
 tx_questions <<< $'https://host/invalid\n  HTTPS://PANEL.EXAMPLE.COM./  \npanel.example.com\nnode.example.com' > "$lab/quick"
 [[ $PANEL_HOST == panel.example.com && $NODE == node.example.com && ${KEYS[*]} == '1 2 9' && $SITE == blog && $ECH == 0 ]]
@@ -59,6 +59,7 @@ reset_guide
 )
 if bash install.sh --auto --plan --domains '' node.example.com >/dev/null 2>&1; then exit 1; fi
 if bash install.sh --auto --plan --domains panel.example.com panel.example.com >/dev/null 2>&1; then exit 1; fi
+if bash install.sh --plan --auto --domains p.example.com n.example.com --ech --no-ech >/dev/null 2>&1; then exit 1; fi
 if bash install.sh --detect --site docs >/dev/null 2>&1; then exit 1; fi
 if bash install.sh --resume --domains panel.example.com node.example.com >/dev/null 2>&1; then exit 1; fi
 # Exercise the real curl | bash input path with an independent controlling TTY.
@@ -67,5 +68,9 @@ if [[ $(uname -s) == Linux ]] && command -v script >/dev/null; then
         timeout 15 script -qec 'cat install.sh | bash -s -- --plan --auto' /dev/null > "$lab/tty"
     grep -q '面板  panel.example.com' "$lab/tty"
     grep -q '节点  node.example.com' "$lab/tty"
+    printf '1,9\nn\n3\n' |
+        timeout 15 script -qec 'cat install.sh | bash -s -- --plan --domains panel.example.com node.example.com' /dev/null > "$lab/tty-custom"
+    grep -q 'CSS 手册 (docs)' "$lab/tty-custom"
+    grep -q '公网 UDP  无' "$lab/tty-custom"
 fi
 echo 'Guided setup, input retries, migration, recovery and port checks OK'

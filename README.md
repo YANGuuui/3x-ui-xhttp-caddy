@@ -1,4 +1,4 @@
-# 3X-UI + XHTTP + Caddy 一键配置 · v2.1 一键迁移
+# 3X-UI + XHTTP + Caddy 一键配置 · v2.2 安装引导
 
 [![Linux 测试](https://github.com/YANGuuui/3x-ui-xhttp-caddy/actions/workflows/test.yml/badge.svg)](https://github.com/YANGuuui/3x-ui-xhttp-caddy/actions/workflows/test.yml)
 
@@ -29,18 +29,40 @@
 > [!IMPORTANT]
 > 脚本会创建系统账号和 systemd 服务。请先审阅 [install.sh](install.sh)，在可信终端以 root 身份执行。脚本不会修改防火墙或覆盖已有 3X-UI、Caddy 服务。已有网站占用 80 或 443 时，请先规划共存方式。
 
-### 2. 运行一条命令
+### 2. 选择入口
 
-**默认安装**只询问面板域名和节点域名，自动生成管理员账号、密码和访问路径，并部署轻量博客。
+**快速安装**只问面板域名和节点域名。默认启用协议 1、2、9，部署「山邮」博客，关闭 ECH，随机生成面板账号、密码和访问路径。已有安装时会停止并提示管理或升级方法。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --auto
 ```
 
-**交互安装**可以选择协议、决定是否启用 ECH、选择网站类型、设置账号密码。可选问题按回车即可使用默认值。
+**引导菜单**适合想自选配置、更换 VPS 或继续上次安装的用户。每次运行先判断当前安装状态。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash
+```
+
+| 当前状态 | 引导菜单会提供什么 |
+| --- | --- |
+| 空白服务器 | `1` 快速安装（回车默认）、`2` 自定义安装、`3` 从旧机迁入、`4` 只检测系统与防火墙 |
+| 已安装 | `1` 健康检查、`2` 预览升级、`3` 升级或重新配置、`4` 打开已安装的管理菜单 |
+| 首次安装中断 | 有可恢复的记录时，输入 `1` 继续，沿用之前的设置 |
+| 升级中断 | 输入 `1` 先恢复原服务，确认状态后可重新升级 |
+
+所有菜单都可以输入 `0` 退出。已有安装或中断时，直接回车也会退出。菜单按本机状态显示，请先看提示再选编号。
+
+**自定义安装示例**　假设你需要默认三个节点、开启 ECH 并部署交互式网站。
+
+1. 选 `2`，依次输入面板域名和节点域名。支持粘贴 `https://panel.example.com/` 这样的首页地址，不接受端口或额外路径。输错或重复时只需重填当前域名。
+2. 协议列表中 `*` 标记默认选项，右侧为端口。回车保留 `1,2,9`，也可输入多个编号。只有选择兼容协议才询问 ECH，输入 `y` 开启。
+3. 网站选 `3`。面板账号和密码可以分别留空随机生成。密码输入不回显，设置自定义密码时需再输入一次确认。
+4. 核对安装清单，确认域名、协议、端口、网站和 ECH。输入 `r` 重填、`n` 取消，或回车开始。此时才安装缺失依赖，检查端口和 DNS，下载并校验组件，最后申请证书、启动服务和验证订阅。
+
+只想看默认清单时可运行以下命令。预览不会安装依赖、申请证书、检查公网连通性或创建服务。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --plan --auto
 ```
 
 普通用户可把管道右侧的 `bash` 换成 `sudo bash`。希望固定脚本版本时，可将链接中的 `main` 换成已审核的提交 SHA。
@@ -48,7 +70,7 @@ curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/ins
 <details>
 <summary>新系统没有 curl 或根证书？展开复制完整的一行命令</summary>
 
-以下命令先补齐下载工具，再下载并运行默认安装。普通用户可在整行前加 `sudo`。需要自选协议时，去掉末尾的 `--auto`。
+以下命令先补齐下载工具，再下载并运行默认安装。普通用户可在整行前加 `sudo`。需要自选协议时，去掉末尾的 `--auto`，在菜单选择 `2`。
 
 ```bash
 bash -c 'set -e; p=(); command -v curl >/dev/null || p+=(curl); if [[ ! -s /etc/ssl/certs/ca-certificates.crt && ! -s /etc/pki/tls/certs/ca-bundle.crt && ! -s /etc/ssl/cert.pem ]]; then p+=(ca-certificates); fi; if ((${#p[@]})); then if command -v apt-get >/dev/null; then apt-get update; apt-get install -y "${p[@]}"; elif command -v pacman >/dev/null; then pacman -S --needed --noconfirm "${p[@]}"; else pm=$(command -v dnf || command -v dnf5 || command -v yum); "$pm" -y install "${p[@]}"; fi; fi; f=$(mktemp); trap "rm -f -- \"$f\"" EXIT; curl -qfsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh -o "$f"; bash "$f" --auto'
@@ -272,7 +294,7 @@ sudo 3x restore manual-AbCd123456
 
 ## 选择网站
 
-交互安装时，在网站菜单输入 `1` 到 `5`。直接按回车或使用 `--auto` 默认发布「山邮」。指定 `--site` 后跳过网站菜单。体积按部署后的文件合计，首屏实际传输量随压缩、图片懒加载和浏览器缓存而变化。
+在空白服务器上选择 `2` 自定义安装后，在网站菜单输入 `1` 到 `5`。直接按回车或使用 `--auto` 默认发布「山邮」。指定 `--site` 后跳过网站菜单。体积按部署后的文件合计，首屏实际传输量随压缩、图片懒加载和浏览器缓存而变化。
 
 | 编号 | 类型与源码 | 参数 | 体积 | 可用功能 |
 | --- | --- | --- | --- | --- |
@@ -328,7 +350,7 @@ curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/ins
 
 从第 **3** 次连续失败开始，脚本还会向 Cloudflare 公共 DNS（`1.1.1.1`，通过 HTTPS）查询两个域名的 A 和 AAAA 记录。只有两者存在共同公网地址，且复核返回的所有地址都在本机网卡上时，才允许通过备用检查继续安装。脚本不会修改系统 DNS 或域名记录。NAT 服务器的网卡上可能没有对应公网地址，此时请等系统 DNS 正常解析后再试。
 
-DNS 检查失败不会触发 ECH。系统解析正常时，仍按两个域名具有共同公网 IP 的条件检查，需自行确认 IP 确实属于这台服务器。
+DNS 检查失败不会触发 ECH。若系统解析返回的地址与本机网卡不一致，脚本会提示核实，兼容使用 NAT 的服务器。请自行确认两个域名确实指向该 VPS。自定义安装在重试耗尽后可选择重新检测、修改域名或退出。快速安装会退出并提示修正记录后再试。
 
 ## 可选 ECH（实验功能）
 
@@ -430,7 +452,7 @@ sudo bash /opt/3x-caddy/install.sh --resume
 
 临时文件 `pending` 包含初始凭据，安装成功后自动删除。如果 API 配置尚未完成，恢复时会新建一套数据库并保留未完成的目录。若在创建安装目录前下载失败，重新运行原命令即可。
 
-程序和初始记录保存在 `/opt/3x-caddy`，数据库和证书状态保存在 `/var/lib/3x-caddy`，服务文件在 `/etc/systemd/system`。备份时注意保护密钥和凭据。面板和 Caddy 使用独立的非 root 账号运行，需要系统管理权限的面板功能可能受限。已有安装请使用 `--update`，普通安装命令会拒绝覆盖。
+程序和初始记录保存在 `/opt/3x-caddy`，数据库和证书状态保存在 `/var/lib/3x-caddy`，服务文件在 `/etc/systemd/system`。备份时注意保护密钥和凭据。面板和 Caddy 使用独立的非 root 账号运行，需要系统管理权限的面板功能可能受限。已有安装请使用 `--update`，快速安装命令会拒绝覆盖。
 
 ## 版本与测试
 
@@ -448,6 +470,7 @@ Armbian 测试从 [Orange Pi 5 官方镜像所在的 Armbian 发布页](https://
 bash -n install.sh
 shellcheck -S warning install.sh
 bash tests/platform.sh
+# 包含安装引导、输入纠错、端口冲突和管道终端交互检查
 bash tests/test.sh
 bash tests/loopback.sh
 bash tests/loopback.sh all 0 docs
