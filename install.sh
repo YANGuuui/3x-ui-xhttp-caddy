@@ -2,7 +2,7 @@
 # 3X-UI + Caddy, Linux with systemd, Bash 5+. Keep the entry point at EOF for piped use.
 
 tx_init() {
-    VERSION=2.1.0
+    VERSION=2.2.0
     MIGRATING=0
     MOVE_FROM='' MOVE_SSH_PORT=''
     ENTRY=/usr/local/bin/3x
@@ -536,20 +536,33 @@ tx_move_export() (
 )
 
 tx_move_args() {
-    local host=$1 port=$2
+    local host=$1 port=$2 ask=0 user
     if [[ -z $host ]]; then
-        [[ -r /dev/tty ]] || tx_die '请在终端运行，或用 --from 指定旧机。'
-        read -rp '旧 VPS 的 SSH 地址（IP 或 用户名@IP，默认 root）：' host </dev/tty
-        if [[ -z $port ]]; then read -rp '旧机 SSH 端口 [22]：' port </dev/tty; fi
+        ask=1
+        tx_input
+        printf '%s\n' '请连接旧机的 SSH 地址。使用 root 或能免密执行 sudo 的账号。' \
+            '请先保留两个域名的原解析，等目标机校验完成再切换。'
     fi
-    port=${port:-22}
-    [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && ((port<=65535)) || tx_die 'SSH 端口无效。'
-    MOVE_USER=root
-    if [[ $host == *@* ]]; then MOVE_USER=${host%%@*}; host=${host#*@}; fi
-    [[ $MOVE_USER =~ ^[a-zA-Z_][a-zA-Z0-9_.-]{0,31}$ &&
-       ( $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ || $host =~ ^[a-fA-F0-9:]*:[a-fA-F0-9:]+$ ) ]] ||
-        tx_die '请提供 SSH 主机名或 IP，端口单独填写。'
-    MOVE_HOST=$host MOVE_PORT=$port
+    while :; do
+        if ((ask)); then tx_read host '旧机地址（IP 或 用户名@IP，默认 root）：'; fi
+        user=root
+        if [[ $host == *@* ]]; then user=${host%%@*}; host=${host#*@}; fi
+        if [[ $user =~ ^[a-zA-Z_][a-zA-Z0-9_.-]{0,31}$ &&
+            ( $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ || $host =~ ^[a-fA-F0-9:]*:[a-fA-F0-9:]+$ ) ]]; then
+            break
+        fi
+        ((ask)) || tx_die '请提供 SSH 主机名或 IP，端口单独填写。'
+        printf '旧机地址无效。请只填主机名或 IP，端口在下一步填写。\n'
+    done
+    while :; do
+        if ((ask)) && [[ -z $2 ]]; then tx_read port '旧机 SSH 端口 [22]：'; fi
+        port=${port:-22}
+        if [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && ((port<=65535)); then break; fi
+        ((ask)) && [[ -z $2 ]] || tx_die 'SSH 端口无效。'
+        printf '端口需为 1 到 65535 之间的整数。\n'
+    done
+    MOVE_USER=$user MOVE_HOST=$host MOVE_PORT=$port
+    printf '迁移来源  %s@%s  SSH %s\n' "$MOVE_USER" "$MOVE_HOST" "$MOVE_PORT"
 }
 
 tx_move_pull() {
@@ -675,7 +688,6 @@ tx_migrate() {
     local pkg need free
     tx_check_clean
     [[ ! -e $BACKUPS/pending ]] || tx_die '目标机存在未完成的升级。'
-    tx_move_args "$MOVE_FROM" "$MOVE_SSH_PORT"
     if ! command -v ssh >/dev/null; then
         case $FAMILY in
             apt) pkg=openssh-client ;;
@@ -686,12 +698,15 @@ tx_migrate() {
     fi
     id nobody >/dev/null 2>&1 || tx_die '目标系统缺少 nobody 用户，无法隔离解包。'
     printf '旧机保持在线，迁移期间请暂停修改配置。请核对旧机 SSH 主机密钥指纹。\n'
-    tx_packages
+    printf '\n[2/4] 连接旧机并校验快照，旧机继续运行。\n'
     tx_move_pull > "$TMP/transfer.gz" || tx_die 'SSH 传输失败，请检查地址、主机指纹、端口和权限。'
     tx_move_unpack
+    printf '\n[3/4] 下载并验证目标架构的组件。\n'
+    tx_packages
     need=$(du -sk "$TMP/incoming/state" | awk '{print $1+131072}')
     free=$(df -Pk /var/lib | awk 'END {print $4}')
     ((free >= need)) || tx_die '新机 /var/lib 可用空间不足。'
+    printf '\n[4/4] 导入数据并检查本机 HTTPS、面板和订阅。\n'
     tx_move_deploy
 }
 
@@ -770,7 +785,7 @@ tx_ech_choice() {
     if [[ " ${KEYS[*]} " =~ \ [14567]\  ]]; then
         if (( ! AUTO && ! ECH_SET )); then
             while :; do
-                read -rp "开启 ECH？仅兼容客户端，外层可见域名为 $PANEL_HOST，需定期更新订阅 [y/N]：" ans
+                tx_read ans "开启 ECH？需客户端支持并定期刷新订阅，外层域名为 $PANEL_HOST [y/N]："
                 case ${ans,,} in
                     y|yes) ECH=1; break ;;
                     n|no|'') ECH=0; break ;;
@@ -789,36 +804,60 @@ tx_ech_choice() {
 }
 
 tx_site_choice() {
+    local ask=0 value
     if (( ! SITE_SET && ! AUTO )); then
-        printf '%s\n' '节点域名首页（回车选 1）：' \
+        ask=1
+        printf '%s\n' '节点域名首页' \
             '  1. 山邮 · 轻量个人博客（约 10 KB，无 JS）' \
             '  2. 远地点 · 影像画廊（约 2.3 MB，分类和大图浏览）' \
             '  3. 色纸 · 交互式 CSS 手册（约 14 KB，实时预览和导出）' \
-            '  4. 自定义静态目录（只放可公开文件）' \
+            '  4. 自定义静态目录（仅限公开文件）' \
             '  5. 不部署网站（返回 404）'
-        read -rp '网站类型 [1]：' SITE
     fi
-    case $SITE in
-        ''|1|blog) SITE=blog ;;
-        2|gallery) SITE=gallery ;;
-        3|docs) SITE=docs ;;
-        4|custom) SITE=custom ;;
-        5|none) SITE=none ;;
-        *) tx_die '网站类型应为 1–5 或 blog、gallery、docs、custom、none。' ;;
-    esac
-    if [[ $SITE == custom ]]; then
-        if [[ -z $SITE_DIR && $AUTO == 0 ]]; then
-            read -rp '静态文件目录绝对路径（需要 index.html）：' SITE_DIR
+    while :; do
+        value=$SITE
+        if ((ask)); then
+            if [[ ${MODE:-} == update ]]; then
+                tx_read value "回车保留 $CURRENT_SITE 和现有文件，重新选择会替换网站："
+                if [[ -z $value ]]; then SITE=$CURRENT_SITE; return 0; fi
+            else
+                tx_read value '网站类型 [1]：'
+            fi
         fi
-        [[ $SITE_DIR == /* && -d $SITE_DIR && ! -L $SITE_DIR ]] ||
-            tx_die '请用 --site-dir 指定本机静态目录的绝对路径。'
-        SITE_DIR=$(realpath -e -- "$SITE_DIR")
-        [[ $SITE_DIR != / && -s $SITE_DIR/index.html && -f $SITE_DIR/index.html && ! -L $SITE_DIR/index.html ]] ||
-            tx_die '自定义网站必须包含非空的普通文件 index.html。'
-    elif [[ -n $SITE_DIR ]]; then
-        tx_die '--site-dir 仅可配合 --site custom 使用。'
-    fi
-    printf '节点域名首页：%s\n' "$SITE"
+        case $value in
+            ''|1|blog) SITE=blog ;;
+            2|gallery) SITE=gallery ;;
+            3|docs) SITE=docs ;;
+            4|custom) SITE=custom ;;
+            5|none) SITE=none ;;
+            *)
+                ((ask)) || tx_die '网站类型应为 1–5 或 blog、gallery、docs、custom、none。'
+                printf '请输入 1 到 5，或直接回车。\n'
+                continue ;;
+        esac
+        if [[ $SITE == custom ]]; then
+            while :; do
+                if [[ -z $SITE_DIR && $AUTO == 0 ]]; then
+                    tx_read value '静态目录绝对路径（需包含 index.html）：'
+                else
+                    value=$SITE_DIR
+                fi
+                if [[ $value == /* && -d $value && ! -L $value ]] &&
+                   value=$(realpath -e -- "$value") && [[ $value != / && -s $value/index.html &&
+                       -f $value/index.html && ! -L $value/index.html ]]; then
+                    SITE_DIR=$value
+                    break
+                fi
+                [[ $AUTO == 0 && -z $SITE_DIR ]] || tx_die '请用 --site-dir 指定包含非空 index.html 的静态目录绝对路径。'
+                printf '目录不可用，请检查绝对路径和 index.html，不能使用符号链接。\n'
+            done
+        elif [[ -n $SITE_DIR ]]; then
+            tx_die '--site-dir 仅可配合 --site custom 使用。'
+        fi
+        if [[ ${MODE:-} == update ]]; then SITE_SET=1; fi
+        printf '节点域名首页：%s\n' "$SITE"
+        return 0
+    done
 }
 
 tx_site_manifest() {
@@ -877,51 +916,194 @@ tx_install_site() {
     [[ -s $root/index.html ]] || tx_die '网站缺少 index.html。'
 }
 
-tx_questions() {
-    local k confirm
-    if [[ -z $PANEL_HOST || $AUTO == 0 ]]; then
-        if [[ ! -t 0 && ( ${BASH_SOURCE[0]-} == main || -z ${BASH_SOURCE[0]-} ) ]]; then
-            exec </dev/tty || tx_die '请使用交互终端或指定 --auto --domains 面板域名 节点域名。'
+# Piped installs read the program from stdin. Switch to the terminal only
+# when an answer is actually needed. File-based automation can pipe answers.
+tx_input() {
+    if [[ ! -t 0 && ( ${BASH_SOURCE[0]-} == main || -z ${BASH_SOURCE[0]-} ) ]]; then
+        exec </dev/tty || tx_die '无法打开终端。无人值守安装请指定 --auto --domains 面板域名 节点域名。'
+    fi
+}
+
+tx_read() {
+    local -a flags=(-r)
+    if [[ ${3:-} == secret ]]; then flags+=(-s); fi
+    IFS= read "${flags[@]}" -p "$2" "$1" || tx_die '输入已结束，操作未继续。'
+    if [[ ${3:-} == secret ]]; then printf '\n'; fi
+}
+
+tx_welcome() {
+    local choice state=fresh
+    tx_input
+    printf '\n3X-UI + Caddy  ·  v%s\n\n' "$VERSION"
+    if [[ -f $BACKUPS/pending ]]; then
+        state=rollback
+        printf '%s\n' '上次升级中断。先恢复原服务，确认正常后再升级。' '  1  恢复升级前的状态'
+    elif [[ -f $BASE/pending && ! -e $BASE/access.txt ]]; then
+        state=resume
+        printf '%s\n' '检测到未完成的安装。继续会复用已保存的域名和配置。' '  1  继续安装'
+    elif [[ -f $BASE/configured && -s $BASE/access.txt ]]; then
+        state=installed
+        printf '%s\n' '已安装，现有配置会保留。' \
+            '  1  查看本机健康状态' '  2  预览升级与当前配置' '  3  升级或重新配置' '  4  打开管理菜单'
+    else
+        printf '%s\n' '  1  快速安装   仅需两个域名，随机生成面板账号和密码' \
+            '     XHTTP + TLS、Hysteria2、REALITY + Vision，博客首页，ECH 关闭' \
+            '  2  自定义安装   选择协议、网站、ECH 和面板凭据' \
+            '  3  从旧 VPS 迁入   先迁移，校验通过后再切换 DNS' \
+            '  4  只检测系统与防火墙'
+    fi
+    printf '  0  退出\n'
+    while :; do
+        tx_read choice '请选择 [0]：'
+        case "$state:${choice:-0}" in
+            *:0) printf '已退出。\n'; exit 0 ;;
+            fresh:1) AUTO=1; return ;;
+            fresh:2) return ;;
+            fresh:3) MODE=migrate; return ;;
+            fresh:4) tx_detect; exit 0 ;;
+            resume:1) MODE=resume; return ;;
+            rollback:1) MODE=update; AUTO=1; return ;;
+            installed:1) tx_manage check; exit 0 ;;
+            installed:2) MODE=update; PLAN=1; AUTO=1; return ;;
+            installed:3) MODE=update; return ;;
+            installed:4)
+                if [[ -f $BASE/install.sh ]] && grep -q '^tx_manage ()' "$BASE/install.sh"; then
+                    tx_manage menu
+                    exit 0
+                fi
+                printf '当前版本没有管理菜单，请先选择 3 升级。\n' ;;
+            *) printf '请输入上方列出的编号。\n' ;;
+        esac
+    done
+}
+
+tx_normalize_host() {
+    local value=${1,,}
+    value=${value#"${value%%[![:space:]]*}"}
+    value=${value%"${value##*[![:space:]]}"}
+    case $value in
+        http://*|https://*) value=${value#*://} ;;
+    esac
+    value=${value%/}
+    value=${value%.}
+    tx_domain "$value" || return 1
+    printf '%s\n' "$value"
+}
+
+tx_ask_domains() {
+    local raw
+    printf '%s\n' '请先把两个不同域名解析到本机。使用 Cloudflare 时，首次安装请选「仅 DNS」。' \
+        '面板域名用于登录。节点域名用于订阅和网站。没有可用 IPv6 时请移除 AAAA 记录。'
+    while :; do
+        tx_read raw '面板域名（例如 panel.example.com）：'
+        if PANEL_HOST=$(tx_normalize_host "$raw"); then break; fi
+        printf '面板域名无效，请去掉端口、路径或查询参数。\n'
+    done
+    while :; do
+        tx_read raw '节点域名（例如 node.example.com）：'
+        if ! NODE=$(tx_normalize_host "$raw"); then
+            printf '节点域名无效，请输入域名，不要填写 IP 或访问路径。\n'
+        elif [[ $NODE == "$PANEL_HOST" ]]; then
+            printf '节点域名不能与面板域名相同，请只重填节点域名。\n'
+        else break; fi
+    done
+}
+
+tx_protocol_prompt() {
+    local default=$1 k mark
+    printf '\n协议选择  ·  * 表示回车采用的选项\n'
+    for k in {1..9}; do
+        mark=' '
+        if [[ " ${default//,/ } " == *" $k "* ]]; then mark='*'; fi
+        printf '  %s %d  %s\n' "$mark" "$k" "${LABEL[k]}"
+    done
+    if [[ ${MODE:-} == update ]]; then
+        printf '请选择最终要启用的全部协议。未选中的原入站会停用，数据仍保留。\n'
+    fi
+    while :; do
+        tx_read SELECTION "输入编号（例如 1,2,9，all 全选）[$default]："
+        SELECTION=${SELECTION:-$default}
+        if (tx_select "$SELECTION"); then
+            if ((ECH_SET && ECH)) && [[ ! $SELECTION =~ [14567] && $SELECTION != all ]]; then
+                printf '已指定 --ech，请至少选择一个支持的协议（1、4、5、6、7）。\n'
+                continue
+            fi
+            return 0
         fi
-    fi
-    if [[ -z $PANEL_HOST ]]; then
-        read -rp '面板域名：' PANEL_HOST
-        read -rp '节点域名：' NODE
-    fi
-    PANEL_HOST=${PANEL_HOST,,}
-    NODE=${NODE,,}
-    PANEL_HOST=${PANEL_HOST%.}
-    NODE=${NODE%.}
-    if ! tx_domain "$PANEL_HOST" || ! tx_domain "$NODE"; then tx_die '请输入两个纯域名，不含协议、端口或路径。'; fi
-    [[ $PANEL_HOST != "$NODE" ]] || tx_die '两个域名必须不同。'
-    if [[ -z $SELECTION && $AUTO == 0 ]]; then
-        for k in {1..9}; do printf '  %d. %s\n' "$k" "${LABEL[k]}"; done
-        read -rp "选择协议（逗号分隔，all 全选，回车默认 $DEFAULT_PROTOCOLS）：" SELECTION
-    fi
-    tx_select "$SELECTION"
-    tx_ech_choice
-    tx_site_choice
-    printf '面板 %s   节点 %s\n' "$PANEL_HOST" "$NODE"
+    done
+}
+
+tx_credentials() {
+    local confirm
+    LOGIN='' PASS=''
+    (( ! AUTO )) || return 0
+    printf '\n面板凭据  ·  两项均可直接回车随机生成。密码输入时不会显示。\n'
+    while :; do
+        tx_read LOGIN '账号（3–32 位字母、数字、下划线或短横线）：'
+        [[ -z $LOGIN || $LOGIN =~ ^[a-zA-Z0-9_-]{3,32}$ ]] && break
+        printf '账号格式无效，请重新输入或直接回车。\n'
+    done
+    while :; do
+        tx_read PASS '密码（12–72 字节）：' secret
+        [[ -n $PASS ]] || break
+        if [[ ${#PASS} -lt 12 || ${#PASS} -gt 72 || $PASS == ' '* || $PASS == *' ' || $PASS =~ [[:cntrl:]] ]]; then
+            printf '密码需 12–72 字节，不能含控制字符或首尾空格。\n'
+            continue
+        fi
+        tx_read confirm '再次输入密码：' secret
+        [[ $confirm == "$PASS" ]] && break
+        printf '两次密码不同，请重新设置密码。\n'
+    done
+}
+
+tx_summary() {
+    local k
+    printf '\n── 安装清单 ──\n'
+    printf '面板  %s\n节点  %s\n网站  %s\n' "$PANEL_HOST" "$NODE" "$SITE"
+    if [[ $SITE == custom ]]; then printf '公开目录  %s\n' "$SITE_DIR"; fi
+    if ((ECH)); then printf 'ECH   开启\n'; else printf 'ECH   关闭\n'; fi
     for k in "${KEYS[@]}"; do printf '  + %s\n' "${LABEL[k]}"; done
     tx_ports
-    [[ $MODE != plan ]] || return 0
-    tx_preflight
-    LOGIN='' PASS=''
-    if (( ! AUTO )); then
-        read -rp '面板账号（回车随机生成）：' LOGIN
-        read -rsp '面板密码（回车随机生成）：' PASS
-        printf '\n'
-        if [[ -n $PASS ]]; then
-            read -rsp '确认面板密码：' confirm
-            printf '\n'
-            [[ $confirm == "$PASS" ]] || tx_die '两次密码不同。'
-        fi
+    printf '请在云安全组和本机防火墙放行以上端口，保留 SSH。脚本不会修改防火墙。\n'
+    if [[ $MODE != plan ]]; then
+        printf '面板账号 %s，密码 %s。安装完成后请保存凭据。\n' \
+            "$(if [[ -n $LOGIN ]]; then echo 已设置; else echo 随机生成; fi)" \
+            "$(if [[ -n $PASS ]]; then echo 已设置; else echo 随机生成; fi)"
     fi
-    if [[ -z $LOGIN ]]; then LOGIN=admin_$(tx_random 5); fi
-    if [[ -z $PASS ]]; then PASS=$(tx_random 18); fi
-    [[ $LOGIN =~ ^[A-Za-z0-9_-]{3,32}$ ]] || tx_die '账号限 3–32 位字母、数字、下划线或短横线。'
-    [[ ${#PASS} -ge 12 && ${#PASS} -le 72 && $PASS != ' '* && $PASS != *' ' && ! $PASS =~ [[:cntrl:]] ]] ||
-        tx_die '密码需 12–72 字节，不能含控制字符或首尾空格。'
+}
+
+tx_questions() {
+    local answer have_domains=$PANEL_HOST preset=$SELECTION fixed_site=$SITE fixed_dir=$SITE_DIR fixed_ech=$ECH
+    if [[ -z $PANEL_HOST || $AUTO == 0 ]]; then tx_input; fi
+    if [[ -n $PANEL_HOST ]]; then
+        PANEL_HOST=$(tx_normalize_host "$PANEL_HOST") || tx_die '面板域名无效。'
+        NODE=$(tx_normalize_host "$NODE") || tx_die '节点域名无效。'
+        [[ $NODE != "$PANEL_HOST" ]] || tx_die '两个域名必须不同。'
+    fi
+    while :; do
+        if [[ -z $have_domains ]]; then tx_ask_domains; fi
+        SELECTION=$preset SITE=$fixed_site SITE_DIR=$fixed_dir ECH=$fixed_ech
+        if [[ -z $SELECTION && $AUTO == 0 ]]; then tx_protocol_prompt "$DEFAULT_PROTOCOLS"; fi
+        tx_select "$SELECTION"
+        tx_ech_choice
+        tx_site_choice
+        if [[ $MODE != plan ]]; then tx_credentials; fi
+        tx_summary
+        if [[ $MODE == plan ]]; then
+            printf '仅预览。未安装依赖、检查 DNS 或启动服务。\n'
+            return 0
+        fi
+        if ((AUTO)); then return 0; fi
+        while :; do
+            tx_read answer '开始安装？[Y] 继续 / [r] 重新填写 / [n] 取消：'
+            case ${answer,,} in
+                y|yes|'') return 0 ;;
+                r) break ;;
+                n|no) printf '已取消，尚未安装依赖或创建服务。\n'; exit 0 ;;
+                *) printf '请输入 y、r 或 n。\n' ;;
+            esac
+        done
+    done
 }
 
 # Read release metadata as data. ID_LIKE alone does not prove compatibility.
@@ -1126,6 +1308,11 @@ tx_deps() {
 
 tx_check_clean() {
     local p name state
+    [[ ! -e $BACKUPS/pending ]] || tx_die '有未完成的升级，请先运行 --update 恢复原服务。'
+    [[ ! -f $BASE/pending ]] || tx_die '安装中断，请用 sudo bash /opt/3x-caddy/install.sh --resume 继续。'
+    if [[ -f $BASE/configured && -s $BASE/access.txt ]]; then
+        tx_die '已安装，不会覆盖现有数据。请用 sudo 3x 管理，升级请用 --update --auto。迁移命令应在空白新机执行。'
+    fi
     for p in "$BASE" "$STATE" /etc/x-ui /usr/local/x-ui; do
         [[ ! -e $p && ! -L $p ]] || tx_die "已存在 $p，不会覆盖已有安装。"
     done
@@ -1196,22 +1383,43 @@ tx_dns_check() {
             sleep "$DNS_DELAY"
         fi
     done
-    tx_die 'DNS 仍未通过。检查两个域名的 A / AAAA、灰云设置和缓存，生效后重跑安装命令。'
+    printf 'DNS 仍未通过。请检查 A / AAAA 记录、灰云设置及 DNS 缓存。\n' >&2
+    return 1
 }
 
 tx_preflight() {
-    tx_dns_check
+    local reply
     tx_free_ports
+    until tx_dns_check; do
+        (( ! AUTO )) || tx_die '修正 DNS 后重新运行安装命令。'
+        while :; do
+            tx_read reply 'DNS 检查未通过，1 重新检测 / 2 修改域名 / 0 退出 [0]：'
+            case ${reply:-0} in
+                1) break ;;
+                2) tx_ask_domains; tx_summary; break ;;
+                0) printf '已退出，未创建服务。\n'; exit 0 ;;
+                *) printf '请输入 0、1 或 2。\n' ;;
+            esac
+        done
+    done
 }
 
 tx_free_ports() {
-    local p
+    local p rows
+    local -a busy=()
     for p in "${TCP[@]}" "${LOCAL_PORTS[@]}" 11111; do
-        [[ -z $(ss -H -lnt "sport = :$p") ]] || tx_die "TCP $p 已被占用。"
+        rows=$(ss -H -lnt "sport = :$p") || tx_die '无法查询 TCP 监听端口。'
+        if [[ -n $rows ]]; then busy+=("TCP $p"); fi
     done
     for p in "${UDP[@]}"; do
-        [[ -z $(ss -H -lnu "sport = :$p") ]] || tx_die "UDP $p 已被占用。"
+        rows=$(ss -H -lnu "sport = :$p") || tx_die '无法查询 UDP 监听端口。'
+        if [[ -n $rows ]]; then busy+=("UDP $p"); fi
     done
+    if ((${#busy[@]})); then
+        printf '端口已被占用\n' >&2
+        printf '  %s\n' "${busy[@]}" >&2
+        tx_die '请用 sudo ss -lntup 核对进程，释放冲突端口或调整协议后重试。未停止现有服务。'
+    fi
 }
 
 tx_download() {
@@ -1717,23 +1925,14 @@ tx_inventory() {
 }
 
 tx_update_choices() {
-    local k reply='' before="${OLD_KEYS[*]}" action installed=旧版
+    local k reply='' before="${OLD_KEYS[*]}" action installed=旧版 MODE=update
     if (( ! AUTO )); then
-        if [[ ! -t 0 && ( ${BASH_SOURCE[0]-} == main || -z ${BASH_SOURCE[0]-} ) ]]; then
-            exec </dev/tty || tx_die '请用交互终端，或用 --auto 保持现有设置。'
-        fi
-        if [[ -z $SELECTION ]]; then
-            for k in {1..9}; do printf '  %d. %s\n' "$k" "${LABEL[k]}"; done
-            read -rp "升级后要启用的协议（回车保留 $before，未选的原入站将停用）：" SELECTION
-        fi
-        if (( ! SITE_SET )); then
-            printf '%s\n' '网站：1 博客，2 画廊，3 CSS 手册，4 自定义目录，5 关闭。指定网站会替换公开目录。'
-            read -rp "回车保留 $CURRENT_SITE 及现有文件：" reply
-            if [[ -n $reply ]]; then SITE=$reply; SITE_SET=1; fi
-        fi
+        tx_input
+        if [[ -z $SELECTION ]]; then tx_protocol_prompt "$before"; fi
     fi
     tx_select "${SELECTION:-$before}"
-    if ((SITE_SET)); then
+    if ((SITE_SET || ! AUTO)); then
+        if ((! SITE_SET)) && [[ -n $SITE_DIR ]]; then tx_die '--site-dir 需指定 --site custom。'; fi
         tx_site_choice
     else
         [[ -z $SITE_DIR ]] || tx_die '--site-dir 需指定 --site custom。'
@@ -1744,8 +1943,15 @@ tx_update_choices() {
         if [[ ! " ${KEYS[*]} " =~ \ [14567]\  ]]; then
             ECH=0
         elif (( ! AUTO )); then
-            read -rp "启用 ECH？y 开启，n 关闭，回车保留（当前 $CURRENT_ECH，1 为开）：" reply
-            case ${reply,,} in y|yes) ECH=1 ;; n|no) ECH=0 ;; '') ;; *) tx_die '请输入 y 或 n。' ;; esac
+            while :; do
+                tx_read reply "开启 ECH？y 开启 / n 关闭 / 回车保留（当前 $CURRENT_ECH，1 为开）："
+                case ${reply,,} in
+                    y|yes) ECH=1; break ;;
+                    n|no) ECH=0; break ;;
+                    '') break ;;
+                    *) printf '请输入 y、n 或直接回车。\n' ;;
+                esac
+            done
         fi
         ECH_SET=1
     fi
@@ -1776,7 +1982,7 @@ tx_update_choices() {
     done
     tx_ports
     if (( ! AUTO && ! PLAN )); then
-        read -rp '升级会短暂重启服务，继续？[Y/n] ' reply
+        tx_read reply '应用变更可能短暂重启服务，继续？[Y/n] '
         case ${reply,,} in ''|y|yes) ;; *) printf '已取消。\n'; exit 0 ;; esac
     fi
 }
@@ -2092,6 +2298,7 @@ tx_write_script() {
     {
         printf '%s\n' '#!/usr/bin/env bash'
         declare -f tx_init tx_die tx_cleanup tx_domain tx_select tx_ports tx_random tx_questions \
+            tx_input tx_read tx_welcome tx_normalize_host tx_ask_domains tx_protocol_prompt tx_credentials tx_summary \
             tx_site_choice tx_site_manifest tx_custom_site tx_install_site \
             tx_ech_choice tx_resolve tx_public_dns tx_local_ips tx_dns_pair tx_dns_check \
             tx_as tx_ech_read tx_ech_refresh tx_renew \
@@ -2289,9 +2496,12 @@ tx_deploy() {
     install -m600 "$TMP/report" "$BASE/access.txt"
     rm -f -- "$BASE/pending"
     tx_link add
-    printf '管理命令 sudo 3x，健康检查 sudo 3x check。\n'
-    printf '\n本机 HTTPS、订阅及端口检查通过。请用外部客户端验证公网连接。\n仅 root 可读的安装记录：%s/access.txt\n\n' "$BASE"
+    printf '\n安装完成  ·  已验证本机 HTTPS、监听端口和 %d 个节点的订阅配置。\n' "${#KEYS[@]}"
+    printf '以下内容包含密码和分享链接，切勿公开截图。仅 root 可读取 %s/access.txt\n\n' "$BASE"
     cat "$BASE/access.txt"
+    printf '\n1  浏览器打开完整面板地址（含随机路径）。\n'
+    printf '2  导入订阅，从外网验证每个节点，尤其是 UDP 端口。\n'
+    printf '3  日常管理用 sudo 3x，检查状态用 sudo 3x check。\n'
 }
 
 tx_main() {
@@ -2301,6 +2511,7 @@ tx_main() {
     export LC_ALL=C
     tx_init
     MODE=install AUTO=0 SELECTION='' PANEL_HOST='' NODE=''
+    local argc=$#
     while (($#)); do
         case $1 in
             --version) printf '3x v%s · 3X-UI %s · Caddy %s\n' "$VERSION" "$XUI" "$CADDY"; return 0 ;;
@@ -2313,14 +2524,15 @@ tx_main() {
             --detect) [[ $MODE == install ]] || tx_die '操作模式冲突。'; MODE=detect ;;
             --plan) PLAN=1 ;;
             --update|--upgrade) [[ $MODE == install ]] || tx_die '操作模式冲突。'; MODE=update ;;
-            --domains) (($# >= 3)) || tx_die '缺少域名。'; PANEL_HOST=$2; NODE=$3; shift 2 ;;
+            --domains) (($# >= 3)) && [[ -n $2 && -n $3 ]] || tx_die '缺少域名。'; PANEL_HOST=$2; NODE=$3; shift 2 ;;
             --site) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少网站类型。'; SITE=$2; SITE_SET=1; shift ;;
             --site-dir) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少网站路径。'; SITE_DIR=$2; shift ;;
-            --protocols) (($# >= 2)) || tx_die '缺少协议编号。'; SELECTION=$2; shift ;;
+            --protocols) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少协议编号。'; SELECTION=$2; shift ;;
             --resume) [[ $MODE == install ]] || tx_die '操作模式冲突。'; MODE=resume ;;
             --sync-cert) [[ $MODE == install ]] || tx_die '操作模式冲突。'; MODE=sync ;;
             --help|-h)
-                printf '%s\n' "bash install.sh [--auto] [--domains PANEL NODE] [--protocols $DEFAULT_PROTOCOLS|all] [--ech|--no-ech] [--plan]" \
+                printf '%s\n' 'bash install.sh  # 自动识别安装状态，打开引导菜单' \
+                    "bash install.sh [--auto] [--domains PANEL NODE] [--protocols $DEFAULT_PROTOCOLS|all] [--ech|--no-ech] [--plan]" \
                     '  [--site blog|gallery|docs|custom|none] [--site-dir /path/to/public]' \
                     'bash install.sh --detect  # 只读检测系统、包管理器和防火墙' \
                     'bash install.sh --update [--auto] [--protocols 1,2,9] [--site docs] [--ech|--no-ech] [--plan]' \
@@ -2338,7 +2550,15 @@ tx_main() {
     elif [[ -n $MOVE_FROM || -n $MOVE_SSH_PORT ]]; then
         tx_die '--from 和 --ssh-port 仅用于 --migrate。'
     fi
+    case $MODE in
+        sync|resume|detect)
+            if [[ -n $PANEL_HOST || -n $NODE || $SITE_SET == 1 || -n $SITE_DIR || $ECH_SET == 1 ||
+                  ( $MODE != detect && -n $SELECTION ) ]]; then
+                tx_die '当前操作不接受这些安装参数，请使用 --help 查看用法。'
+            fi ;;
+    esac
     if [[ $MODE == detect ]]; then
+        (( ! PLAN )) || tx_die '系统检测与安装预览请分开运行。'
         tx_detect
         if [[ -n $SELECTION ]]; then tx_select "$SELECTION"; tx_ports; fi
         return 0
@@ -2357,6 +2577,7 @@ tx_main() {
     ((EUID == 0)) || tx_die '请通过 root 或 sudo 运行。'
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
     [[ -d /run/systemd/system ]] || tx_die '需要运行 systemd 的 Linux。'
+    if ((argc == 0)); then tx_welcome; fi
     if [[ $MODE != sync ]]; then tx_detect; fi
     TLS=$BASE/tls
     cd / || exit 1
@@ -2370,7 +2591,19 @@ tx_main() {
         tx_update_choices
         return 0
     fi
-    if [[ $MODE == install || $MODE == migrate ]]; then tx_check_clean; fi
+    case $MODE in
+        install)
+            tx_check_clean
+            printf '\n[1/4] 准备域名和安装选项\n'
+            tx_questions
+            printf '\n[2/4] 检查依赖、端口和 DNS\n' ;;
+        migrate)
+            tx_check_clean
+            printf '\n[1/4] 确认迁移来源和目标机环境\n'
+            tx_move_args "$MOVE_FROM" "$MOVE_SSH_PORT" ;;
+        resume)
+            [[ -f $BASE/pending && ! -e $BASE/access.txt ]] || tx_die '没有待恢复的安装。已安装请用 sudo 3x。' ;;
+    esac
     if [[ $MODE != sync ]]; then tx_deps; fi
     exec 9>/run/3x-caddy.lock
     if [[ $MODE == sync ]]; then
@@ -2396,13 +2629,18 @@ tx_main() {
     fi
     if [[ $MODE == install ]]; then
         tx_check_clean
-        tx_questions
+        tx_preflight
+        if [[ -z $LOGIN ]]; then LOGIN=admin_$(tx_random 5); fi
+        if [[ -z $PASS ]]; then PASS=$(tx_random 18); fi
+        printf '\n[3/4] 下载并校验组件与网站文件\n'
         tx_packages
         tx_install_site
         tx_save
     else
         [[ -f $BASE/pending && ! -e $BASE/access.txt ]] || tx_die '没有需要恢复的安装。'
     fi
+    if [[ $MODE == resume ]]; then printf '\n继续上次安装\n'
+    else printf '\n[4/4] 启动服务、申请证书并验证订阅\n'; fi
     INSTALLING=1
     tx_deploy
 }

@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=install.sh
 source ./install.sh
+bash tests/guide.sh
 tx_init
 tx_domain panel.example.com
 (

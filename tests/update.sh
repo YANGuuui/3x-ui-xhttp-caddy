@@ -36,7 +36,7 @@ systemctl set-environment SSL_CERT_FILE="$lab/bundle.pem" CURL_CA_BUNDLE="$lab/b
 # Use local TLS material, a cache for verified packages and the real systemd services.
 for script in "$lab/original" install.sh; do
     sed -e 's/local k=\$1 bind=\x24{2:-}/local k=$1 bind=127.0.0.1/' \
-        -e 's/^    tx_preflight$/    :/' \
+        -e 's/^ *tx_preflight$/    :/' \
         -e '/^    admin off$/a\    auto_https off' \
         -e '/^GLOBAL$/a\    printf "http://127.0.0.1:80 {\\n    respond 404\\n}\\n"' \
         -e 's/^tx_caddyfile() {/tx_raw_sites() {/' \
@@ -101,7 +101,7 @@ before_pid=$(systemctl show tx-panel tx-caddy -p MainPID)
 update > "$lab/result"
 grep -q '已是最新版' "$lab/result"
 [[ $(systemctl show tx-panel tx-caddy -p MainPID) == "$before_pid" ]]
-sed 's/^    VERSION=2.1.0$/    VERSION=2.1.1/' "$lab/install.sh.test" > "$lab/script-only"
+sed 's/^    VERSION=2.2.0$/    VERSION=2.2.1/' "$lab/install.sh.test" > "$lab/script-only"
 bash "$lab/script-only" --update --auto > "$lab/result"
 grep -q '仅更新管理脚本' "$lab/result"
 [[ $(systemctl show tx-panel tx-caddy -p MainPID) == "$before_pid" ]]
@@ -257,11 +257,19 @@ cmp "$base/access.txt" "$lab/pre-move"
 [[ -x $base/xray-linux-amd64 && $(readlink "${db%/*}/bin/xray-linux-amd64") == "$base/xray-linux-amd64" ]]
 echo 'Migration preserved credentials, subscription, links, ECH, TLS and website OK'
 "$manager" uninstall <<< UNINSTALL
-# Clean v2 installation with the same two inputs as the one-line command.
+# Cancel the custom path before dependency changes, then use the two-domain entry.
+printf '2\npanel.example.com\nnode.example.com\n\nn\n3\n\n\nn\n' | bash "$lab/install.sh.test" > "$lab/cancel"
+grep -q '已取消' "$lab/cancel"
+[[ ! -e $base && ! -e /var/lib/3x-caddy && ! -L $manager ]]
 printf 'panel.example.com\nnode.example.com\n' | bash "$lab/install.sh.test" --auto > "$lab/new-install"
 "$manager" version
 "$manager" check
 db=$(sed -n 's!^Environment=XUI_DB_FOLDER=!!p' /etc/systemd/system/tx-panel.service)/x-ui.db
 [[ $(sql 'SELECT group_concat(tag) FROM (SELECT tag FROM inbounds WHERE enable=1 ORDER BY tag)') == in-1,in-2,in-9 ]]
 printf '0\n' | "$manager" > "$lab/new-menu"
-echo 'Fresh v2 two-domain install and menu OK'
+printf '1\n' | bash "$lab/install.sh.test" > "$lab/again"
+grep -q '异常 0 项' "$lab/again"
+printf '2\n' | bash "$lab/install.sh.test" > "$lab/preview"
+grep -q '保留  Hysteria2' "$lab/preview"
+grep -q '4/4' "$lab/new-install"
+echo 'Cancel, fresh two-domain install, repeated entry and update preview OK'
