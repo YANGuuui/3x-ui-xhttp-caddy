@@ -55,7 +55,7 @@ done
 export CACHE=$lab/cache
 mkdir "$CACHE"
 # Supply the key to the unprivileged Caddy user after the install creates it.
-sed -i '/^    tx_services$/a\    dest=$STATE/$EDGE/caddy/certificates/test/$NODE\n    install -o "$EDGE" -g "$EDGE" -m700 -d "$STATE/$EDGE/caddy" "$dest"\n    for ext in crt key; do install -o "$EDGE" -g "$EDGE" -m600 "${CACHE%/*}/node.$ext" "$dest/$NODE.$ext"; done' "$lab/original.test"
+sed -i '/^    tx_services$/a\    dest=$STATE/$EDGE/caddy/certificates/test/$NODE\n    install -o "$EDGE" -g "$EDGE" -m700 -d "$STATE/$EDGE/caddy" "$dest"\n    for ext in crt key; do install -o "$EDGE" -g "$EDGE" -m600 "${CACHE%/*}/node.$ext" "$dest/$NODE.$ext"; done' "$lab/original.test" "$lab/install.sh.test"
 # Avoid writing credentials to the CI log.
 bash "$lab/original.test" --auto --protocols 1,2 --domains panel.example.com node.example.com > "$lab/report"
 echo 'Original 1,2 install OK'
@@ -195,3 +195,11 @@ check
 "$manager" uninstall <<< UNINSTALL
 [[ ! -e $base && ! -e /var/lib/3x-caddy && ! -L $manager && -f /var/backups/3x-caddy/$manual/ready ]]
 echo 'Verified retention, selective restore, service management and uninstall OK'
+# Clean v2 installation with the same two inputs as the one-line command.
+printf 'panel.example.com\nnode.example.com\n' | bash "$lab/install.sh.test" --auto > "$lab/new-install"
+"$manager" version
+"$manager" check
+db=$(sed -n 's!^Environment=XUI_DB_FOLDER=!!p' /etc/systemd/system/tx-panel.service)/x-ui.db
+[[ $(sql 'SELECT group_concat(tag) FROM (SELECT tag FROM inbounds WHERE enable=1 ORDER BY tag)') == in-1,in-2,in-9 ]]
+printf '0\n' | "$manager" > "$lab/new-menu"
+echo 'Fresh v2 two-domain install and menu OK'

@@ -108,7 +108,7 @@ tx_status() {
         tx_db "SELECT printf('入站累计上传 %.2f GiB    下载 %.2f GiB',sum(up)/1073741824.0,sum(down)/1073741824.0) FROM inbounds;"
     )
     awk '/^MemTotal:/ {m=$2} /^MemAvailable:/ {printf "内存已用 %.0f / %.0f MiB\n",(m-$2)/1024,m/1024}' /proc/meminfo
-    df -h --output=target,avail,pcent "$BASE" "$STATE"
+    df -h --output=target,avail,pcent "$BASE" "$STATE" | awk '!seen[$0]++'
 }
 
 tx_result() {
@@ -183,7 +183,7 @@ tx_qr() {
     if ! command -v qrencode >/dev/null; then
         tx_platform /etc
         tx_manager
-        tx_install_deps qrencode || tx_die '请从系统可信仓库安装 qrencode。也可使用 3x links。'
+        tx_install_deps qrencode >&2 || tx_die '请从系统可信仓库安装 qrencode。也可使用 3x links。'
     fi
     printf '%s' "$line" | qrencode -t UTF8 -m 2 -l M
 }
@@ -220,6 +220,9 @@ tx_confirm() {
 
 tx_space() {
     local dir free needed
+    if awk '$5 ~ /^\/(opt|var\/lib)\/3x-caddy(\/|$)/ {found=1} END{exit !found}' /proc/self/mountinfo; then
+        tx_die '安装或状态目录下存在挂载点，不能安全地替换目录。'
+    fi
     needed=$(du -sk "$BASE" "$STATE" "$@" | awk '{s+=$1} END{print s+131072}')
     for dir in "$BASE" "$STATE" "$BACKUPS"; do
         [[ -d $dir ]] || dir=/var
@@ -273,7 +276,7 @@ tx_prune() {
 tx_backup_manual() {
     local dir
     tx_context
-    tx_snapshot
+    tx_snapshot manual
     touch "$SNAP/protected"
     tx_start_old
     STOPPING=0
@@ -331,12 +334,12 @@ tx_uninstall() {
     printf '将停用并删除 tx-panel、tx-caddy、tx-cert 及专用账号和 3x。\n将删除 %s 和 %s，保留 %s 下的完整备份。\n' "$BASE" "$STATE" "$BACKUPS"
     if [[ ${1:-} == --plan ]]; then return 0; fi
     tx_confirm UNINSTALL '包括当前数据库、证书、网站和链接。请先保存必要的信息。'
-    tx_snapshot
+    tx_snapshot manual
     touch "$SNAP/protected"
     tx_verify_backup "${SNAP##*/}"
-    STOPPING=0
     mv -T "$SNAP" "$BACKUPS/manual-${SNAP##*-}"
     rm -f "$BACKUPS/pending"
+    STOPPING=0
     systemctl disable "$PANEL" "$EDGE"
     if [[ -f $UNITS/tx-cert.timer ]]; then systemctl disable tx-cert.timer; fi
     for unit in "$PANEL.service" "$EDGE.service" tx-cert.service tx-cert.timer; do rm -f -- "$UNITS/$unit"; done
@@ -1472,7 +1475,7 @@ tx_inventory() {
 }
 
 tx_update_choices() {
-    local k reply='' before="${OLD_KEYS[*]}" action
+    local k reply='' before="${OLD_KEYS[*]}" action installed=旧版
     if (( ! AUTO )); then
         if [[ ! -t 0 && ( ${BASH_SOURCE[0]-} == main || -z ${BASH_SOURCE[0]-} ) ]]; then
             exec </dev/tty || tx_die '请用交互终端，或用 --auto 保持现有设置。'
@@ -1505,7 +1508,13 @@ tx_update_choices() {
         ECH_SET=1
     fi
     tx_ech_choice
-    printf '管理脚本 v%s，当前安装 %s\n' "$VERSION" "$(if [[ -r $BASE/install.sh ]] && grep -q '^    VERSION=' "$BASE/install.sh"; then sed -n 's/^    VERSION=\([0-9.]*\).*/v\1/p' "$BASE/install.sh"; else echo 旧版; fi)"
+    if [[ -r $BASE/install.sh ]]; then
+        installed=$(sed -n 's/^    VERSION=\([0-9.]*\).*/v\1/p' "$BASE/install.sh")
+    fi
+    printf '管理脚本 %s → v%s\n' "${installed:-旧版}" "$VERSION"
+    if [[ -s $BASE/components ]]; then
+        awk 'NR==1 {print "已装版本 3X-UI " $1 " · Caddy " $2}' "$BASE/components"
+    fi
     printf '目标版本 3X-UI %s · Caddy %s\n面板 %s，节点 %s\n' "$XUI" "$CADDY" "$PANEL_HOST" "$NODE"
     printf '网站 %s → %s（%s）\n' "$CURRENT_SITE" "$SITE" "$(if ((SITE_SET)); then echo 替换; else echo 保留; fi)"
     NEW_KEYS=()
@@ -1541,7 +1550,7 @@ tx_snapshot() {
     install -d -m700 "$BACKUPS"
     tx_space
     SNAP=$(mktemp -d "$BACKUPS/update-XXXXXXXXXX")
-    printf '备份位置 %s\n' "$SNAP"
+    if [[ ${1:-} != manual ]]; then printf '备份位置 %s\n' "$SNAP"; fi
     mkdir "$SNAP/units"
     cp -a -- "$BASE" "$SNAP/app"
     for unit in "$PANEL.service" "$EDGE.service" tx-cert.timer tx-cert.service; do
@@ -1600,6 +1609,7 @@ tx_restore() {
     [[ $name =~ ^update-[A-Za-z0-9]{10}$ ]] || tx_die '无效的恢复目录。'
     SNAP=$BACKUPS/$name
     if [[ -f $SNAP/ready ]]; then
+        if [[ -f $SNAP/manifest ]]; then tx_verify_backup "$name"; fi
         [[ -d $SNAP/state/$PANEL && -s $SNAP/app/access.txt ]] || tx_die '找不到完整备份。'
         printf '正在从 %s 恢复升级前的配置…\n' "$SNAP" >&2
         tx_apply_snapshot "$SNAP"
@@ -1946,7 +1956,7 @@ tx_validate() {
     local k scheme line json net address match params encoded=''
     if ((ECH)); then encoded=$(jq -rn --arg value "$ECH_LIST" '$value|@uri'); fi
     local -a links
-    base64 -d < "$TMP/body" > "$TMP/links"
+    base64 -d < "$TMP/body" > "$TMP/links" || tx_die '订阅 Base64 解码失败。'
     mapfile -t links < "$TMP/links"
     [[ ${MODE:-} == update && ${#links[@]} -ge ${#KEYS[@]} ]] || ((${#links[@]} == ${#KEYS[@]})) || tx_die '订阅数量与选择不符。'
     for k in "${KEYS[@]}"; do
@@ -2045,6 +2055,7 @@ tx_main() {
     MODE=install AUTO=0 SELECTION='' PANEL_HOST='' NODE=''
     while (($#)); do
         case $1 in
+            --version) printf '3x v%s · 3X-UI %s · Caddy %s\n' "$VERSION" "$XUI" "$CADDY"; return 0 ;;
             --auto) AUTO=1 ;;
             --ech) ECH=1; ECH_SET=1 ;;
             --no-ech) ECH=0; ECH_SET=1 ;;

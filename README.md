@@ -1,4 +1,4 @@
-# 3X-UI + XHTTP + Caddy 一键配置
+# 3X-UI + XHTTP + Caddy 一键配置 · v2.0 管理增强版
 
 [![Linux 测试](https://github.com/YANGuuui/3x-ui-xhttp-caddy/actions/workflows/test.yml/badge.svg)](https://github.com/YANGuuui/3x-ui-xhttp-caddy/actions/workflows/test.yml)
 
@@ -8,7 +8,7 @@
 
 适用于 Debian、Ubuntu、Rocky Linux、AlmaLinux、CentOS Stream、Fedora、Arch Linux 和 Armbian。单文件 Bash 脚本自动识别系统、包管理器和主机防火墙，无需 Python 或 Docker。[查看兼容性和检测命令](#系统兼容性)
 
-**已经安装过？** 直接查看[一键升级和重新选择配置](#已安装用户升级)。
+**已安装旧版？** [一键升级并保留原配置](#已安装用户升级) · [管理菜单与常用命令](#v2-管理菜单) · [备份与恢复](#备份与恢复) · [稳定版下载与校验文件](https://github.com/YANGuuui/3x-ui-xhttp-caddy/releases/latest)
 
 ## 快速开始
 
@@ -64,6 +64,41 @@ bash -c 'set -e; p=(); command -v curl >/dev/null || p+=(curl); if [[ ! -s /etc/
 
 初始信息保存在 `/opt/3x-caddy/access.txt`，权限为 `0600`，仅 root 可读。该文件含明文凭据，改密后不会自动更新。请妥善保存，避免将文件、终端截图或订阅链接上传到公开仓库。
 
+## v2 管理菜单
+
+安装或升级后，在 VPS 上运行以下命令。菜单首页显示版本、服务状态、协议、ECH、网站、流量、内存和磁盘余量。普通状态和日志摘要不会显示账号、密码或链接。
+
+```bash
+sudo 3x
+```
+
+也可以直接执行子命令。管理入口 `/usr/local/bin/3x` 指向同一个 Bash 文件。如果已有同名文件，安装器会保留它，请把下表中的 `sudo 3x` 换成 `sudo bash /opt/3x-caddy/install.sh`。
+
+| 需要做什么 | 命令 |
+| --- | --- |
+| 查看状态、累计入站流量及资源 | `sudo 3x status` |
+| 查看版本或命令列表 | `sudo 3x version`、`sudo 3x help` |
+| 显示面板地址、初始凭据与订阅地址 | `sudo 3x info` |
+| 获取最新链接和序号 | `sudo 3x links` |
+| 显示订阅二维码 | `sudo 3x qr` |
+| 显示第一条节点链接的二维码 | `sudo 3x qr 1`，序号以 `3x links` 为准，可能与协议编号不同 |
+| 重新选择协议、网站或 ECH | `sudo 3x configure`，使用本机版本，回车沿用原选项 |
+| 运行健康检查 | `sudo 3x check` |
+| 检查证书、ECH 并刷新本地链接 | `sudo 3x sync` |
+| 检查最新稳定版和变更计划 | `sudo 3x preview` |
+| 保留当前配置升级 | `sudo 3x update` |
+| 查看最近 60 条服务日志的时间、单元、优先级和事件分类 | `sudo 3x logs` |
+| 启动、重启、停止服务 | `sudo 3x service start`、`sudo 3x service restart`、`sudo 3x service stop` |
+| 管理备份 | [创建、列出、校验、恢复](#备份与恢复) |
+| 预览卸载范围 | `sudo 3x uninstall --plan` |
+
+> [!CAUTION]
+> `info`、`links` 和 `qr` 含有访问凭据，请只在私密终端使用。首次生成二维码时会从系统仓库安装 `qrencode`，在本机编码，不上传到二维码网站。若系统仓库没有该包，可直接使用链接。二维码换行时请加宽终端或缩小字号。
+
+`3x check` 检查本机 DNS 能否解析、服务状态、端口监听、数据库完整性、两个域名的源站 TLS、网站内容、面板登录页、原订阅及本地链接。按需检查证书同步、ECH 公开配置和定时器。有异常时返回非零退出码。它通过回环地址请求源站，无法验证公网防火墙、CDN 登录、外部客户端 ECH 握手或代理出口。请再用外部网络测试。
+
+服务停止需要输入 `STOP`。它也会暂停证书同步定时器，启动会按配置重新开启。停止和重启都会中断现有连接。原始日志可按[维护与排错](#维护与排错)查看，公开分享前请自行脱敏。
+
 ## 系统兼容性
 
 | 发行版 | 包管理器 | 验证范围 |
@@ -107,7 +142,18 @@ curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/ins
 curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --update --auto
 ```
 
-已有旧版请先用上面的远程命令或下方交互命令升级一次。此后也可以直接运行本机入口，它会从 GitHub 的 `main` 分支获取最新安装器。去掉 `--auto` 可进入交互菜单。
+旧版首次迁移会重新校验并部署组件，短暂重启服务。升级到 v2 后，日常使用以下命令。预览只读取当前配置和目标版本。
+
+```bash
+sudo 3x preview
+sudo 3x update
+```
+
+`3x update` 和本机 `--update` 入口从 [GitHub Releases](https://github.com/YANGuuui/3x-ui-xhttp-caddy/releases/latest) 获取最新稳定版，先比对同一发布页的 `SHA256SUMS`，再运行安装器。校验可发现下载损坏，信任来源仍是该 GitHub 仓库。上面的远程命令直接使用 `main` 分支。
+
+- 组件版本和本机文件摘要一致时复用现有组件，跳过组件包下载。配置和服务单元也一致时，无变化就退出，仅脚本变化则原子替换管理脚本。这两种情况都不重启服务或生成完整备份。
+- 组件、协议、ECH、服务单元变化或明确指定网站时，会先预检、检查磁盘空间并建立完整备份，然后切换配置。请避开使用高峰。
+- 原命令仍然可用，去掉 `--auto` 可交互调整配置。
 
 ```bash
 sudo bash /opt/3x-caddy/install.sh --update --auto
@@ -137,7 +183,7 @@ curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/ins
 
 | 项目 | 升级行为 |
 | --- | --- |
-| 程序版本 | 使用本仓库 `main` 中最新安装器及其锁定、校验过的 3X-UI、Xray 和 Caddy 版本。版本号可能与上游最新发布不同。 |
+| 程序版本 | 使用当前执行的安装器所固定并校验的 3X-UI、Xray 和 Caddy 版本。版本号可能与上游最新发布不同。 |
 | 账号和订阅 | 沿用原数据库、现用密码、双重验证设置、面板路径、客户身份和订阅地址。不会把 `access.txt` 里的初始密码写回数据库。 |
 | 协议 | `--protocols` 是升级后要启用的完整编号列表。保留原入站的 UUID、路径、密钥和流量记录。未选的受管入站会停用，重新勾选可复用。新增协议绑定初始订阅。 |
 | 网站 | 省略 `--site` 会保留原目录和手动编辑。指定网站会整体替换公开目录，即使选择同款也会重新部署。使用 `--site none` 关闭，或 `--site custom --site-dir /srv/my-site/dist` 导入新内容。 |
@@ -148,10 +194,32 @@ curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/ins
 
 ### 备份与恢复
 
-- 请预留程序包、解压目录和完整备份所需的磁盘空间。升级前请保留原来的 `/opt/3x-caddy/access.txt`、面板数据库和 systemd 单元。每次升级在 `/var/backups/3x-caddy/update-*` 建立独立备份，包含程序、网站、证书、密钥和数据库。目录仅限 root 访问，旧备份不会自动删除。
+一次完整备份包含程序、网站、数据库、密钥、证书和 systemd 单元，保存在仅 root 可访问的 `/var/backups/3x-caddy/`。备份未加密，请勿放到网站目录或上传公共仓库。创建备份时会短暂停服以复制一致的数据库，请预留下载、解压和完整备份所需的磁盘空间。
+
+```bash
+sudo 3x backup
+sudo 3x backups
+```
+
+从列表中复制完整名称，例如 `manual-AbCd123456`。先校验，再按需恢复，以下示例需换成你的备份名。
+
+```bash
+sudo 3x verify manual-AbCd123456
+sudo 3x restore manual-AbCd123456
+```
+
+- **保留策略** 每次完整升级成功后保留最近 3 份带校验清单的普通自动备份。手动备份、卸载备份和没有清单的旧版备份不自动清理。旧版无清单备份仅供手动处理。
+- **恢复范围** 仅用于同一台服务器上仍能识别的安装。输入 `RESTORE` 后先备份当前状态，再恢复选定版本的程序和数据。恢复点之后的密码、节点修改和流量记录也会回退。恢复到没有管理菜单的旧版时，请重新运行上方一键升级命令获取 `3x`。
+- **完整性** 恢复前比对文件 SHA-256 清单及链接记录。若校验失败，请改选另一份备份。备份与清单在同一台服务器上，请另存一份受保护的异地副本，以应对服务器丢失。
 - 新增协议时，通过 3X-UI 自带的命令行工具创建临时管理令牌，用于本机面板 API，设置 10 分钟有效期，使用后删除。脚本不要求输入面板密码。
 - 下载或配置预检失败时，原服务继续运行。升级中出现错误时脚本尝试自动回滚。如果断电或进程被强制终止，再运行一次升级命令会先恢复原服务，恢复后再执行升级。首次安装中断才使用 `--resume`。
 - 脚本通过原安装记录和受管入站标签识别配置。手动更改过数据库目录、面板或订阅路径、外部主机等信息时，若不能可靠识别会停止。涉及路由变化时，检测到手写 Caddyfile 也会停止以保护自定义内容。请勿删除旧数据库后重新安装。
+
+### 安全卸载
+
+先运行 `sudo 3x uninstall --plan` 查看范围。确认无需继续运行服务后执行 `sudo 3x uninstall`，输入大写 `UNINSTALL` 才会开始。
+
+卸载会先建立并校验完整备份，再移除本项目的服务、专用账号、管理入口及 `/opt/3x-caddy`、`/var/lib/3x-caddy`，包括当前数据库、证书和自定义网站。所有备份保留在 `/var/backups/3x-caddy/`，系统软件包、DNS 和防火墙规则保持不变。卸载后管理命令也会移除，保留的文件供手动恢复使用。若只是临时停用，请使用 `sudo 3x service stop`。
 
 ## 选择网站
 
@@ -224,7 +292,7 @@ curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/ins
 - **适用范围**为编号 1、4、5、6、7。Hysteria2、TUIC、Shadowsocks 和 REALITY 的配置不变。仅选直连协议时，显式传入 `--ech` 会提示不支持。`--no-ech` 可跳过询问并保持关闭。
 - **可见信息**包括服务器 IP 和作为外层 SNI 的面板域名。仅当客户端成功协商 ECH 时，节点域名才会在握手中受到保护。DNS 查询仍可能暴露域名，ECH 不保证连接可用。
 - **客户端要求**为 TLS 1.3 和能导入 `ech` 参数的客户端。Caddy 管理密钥，3X-UI 通过订阅分发公开配置。无需 Cloudflare API 令牌、额外域名或 CDN。没有发布 DNS HTTPS 记录，因此普通浏览器不会自动启用 ECH。部分客户端可能忽略 `ech` 参数，连接成功不等于 ECH 已生效。
-- **密钥轮换**由 `tx-cert.timer` 每小时检查。Caddy 轮换密钥后，脚本以 `tx-panel` 的身份更新本次安装创建的 SQLite 主机记录，仅匹配仍保留旧配置的行。更新后会重启面板，可能短暂中断连接。建议客户端每天刷新订阅。单独保存的分享链接和 `access.txt` 不会跟随轮换，过期后请从面板重新导出。
+- **密钥轮换**由 `tx-cert.timer` 每小时检查。Caddy 轮换密钥后，脚本以 `tx-panel` 的身份更新本次安装创建的 SQLite 主机记录，仅匹配仍保留旧配置的行。更新后会重启面板，可能短暂中断连接。建议客户端每天刷新订阅。v2 会重新获取并校验订阅，自动刷新 `access.txt` 中的链接，保留前四行初始记录。客户端里单独保存的链接仍需重新导入。可用 `sudo 3x sync` 手动同步，随后运行 `sudo 3x check` 检查。
 
 已有服务器可通过 `--update --ech` 或 `--update --no-ech` 调整 ECH。`--resume` 会沿用首次安装时的选择。
 
@@ -321,7 +389,7 @@ sudo bash /opt/3x-caddy/install.sh --resume
 
 Armbian 测试从 [Orange Pi 5 官方镜像所在的 Armbian 发布页](https://github.com/armbian/os/releases/tag/26.8.0-trunk.400) 下载最小镜像并核对 SHA-256，在 ARM64 运行器上提取并测试其 Debian 用户空间。未启动板载内核，未验证实体开发板的固件、网卡或 NAT。
 
-升级测试在一次性 Ubuntu 虚拟机上安装旧版并修改面板凭据，验证原地升级、协议切换、ECH、手动编辑的网站文件和故障回滚。该测试会操作系统服务，仅供隔离的 CI 运行。
+一次性 Ubuntu 虚拟机先以 3X-UI 3.11.0 和 Caddy 2.11.8 安装 XHTTP、Hysteria2 并修改面板凭据，再升级到 3.12.0 和 2.11.9，验证原账号、订阅和入站保留。随后测试 TUIC 增减、九种协议、脚本单独更新、ECH 轮换、手动编辑网站、备份损坏拒绝、手动恢复、自动回滚、强制中断恢复和完整卸载。卸载后用两个域名全新安装 v2，再检查菜单和健康状态。此测试仅供隔离的 CI 运行，会更改服务和删除测试数据。
 
 安装器固定使用 [3X-UI v3.12.0](https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0) 和 [Caddy v2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9)，按 CPU 架构校验官方发布包的 SHA-256。安装器通过 CLI 初始化空数据库，写入 bcrypt 密码哈希及本机订阅配置，再调用面板 API 创建入站、外部地址和客户端。分享链接来自面板生成的订阅。
 
