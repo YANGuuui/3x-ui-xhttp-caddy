@@ -101,7 +101,7 @@ before_pid=$(systemctl show tx-panel tx-caddy -p MainPID)
 update > "$lab/result"
 grep -q '已是最新版' "$lab/result"
 [[ $(systemctl show tx-panel tx-caddy -p MainPID) == "$before_pid" ]]
-sed 's/^    VERSION=2.0.0$/    VERSION=2.0.1/' "$lab/install.sh.test" > "$lab/script-only"
+sed 's/^    VERSION=2.1.0$/    VERSION=2.1.1/' "$lab/install.sh.test" > "$lab/script-only"
 bash "$lab/script-only" --update --auto > "$lab/result"
 grep -q '仅更新管理脚本' "$lab/result"
 [[ $(systemctl show tx-panel tx-caddy -p MainPID) == "$before_pid" ]]
@@ -194,12 +194,65 @@ cmp "$base/www/index.html" sites/docs/index.html
 "$manager" service start
 sleep 3
 "$manager" check
+# Only on the disposable runner. Snapshot through a loopback SSH daemon with
+# its own keys; keep the stream private and discard the server before import.
+"$manager" migrate | grep -q -- --migrate
+echo '<!-- user edit survives migration -->' >> "$base/www/index.html"
+cp "$base/access.txt" "$lab/pre-move"
+(cd "$base" && sha256sum www/index.html Caddyfile tls/node.crt tls/node.key ech-state) > "$lab/origin-files"
+if bash "$lab/install.sh.test" --migrate --from localhost > "$lab/refusal" 2>&1; then exit 1; fi
+grep -q '不会覆盖' "$lab/refusal"
+(
+    source ./install.sh
+    tx_init
+    keys=$lab/ssh
+    mkdir -m700 "$keys"
+    ssh-keygen -q -t ed25519 -N '' -f "$keys/host"
+    ssh-keygen -q -t ed25519 -N '' -f "$keys/client"
+    printf '[127.0.0.1]:42022 %s\n' "$(cat "$keys/host.pub")" > "$keys/known"
+    printf 'restrict %s\n' "$(cat "$keys/client.pub")" > "$keys/auth"
+    mkdir -p /run/sshd
+    /usr/sbin/sshd -D -f /dev/null -h "$keys/host" -p 42022 -o ListenAddress=127.0.0.1 \
+        -o PidFile="$keys/pid" -o AuthorizedKeysFile="$keys/auth" -o UsePAM=yes \
+        -o PasswordAuthentication=no -o AuthenticationMethods=publickey -o PermitRootLogin=prohibit-password \
+        -E "$keys/log" &
+    daemon=$!
+    trap 'kill "$daemon" 2>/dev/null || :' EXIT
+    for _ in {1..30}; do [[ -s $keys/pid ]] && break; sleep 0.2; done
+    ssh() { command ssh -F /dev/null -o BatchMode=yes -o UserKnownHostsFile="$keys/known" -i "$keys/client" "$@"; }
+    tx_move_args root@127.0.0.1 42022
+    tx_move_pull > "$lab/transfer.gz"
+    gzip -t "$lab/transfer.gz"
+    echo 'Online export over authenticated SSH OK'
+)
+check
 "$manager" uninstall --plan
 if "$manager" uninstall <<< NO; then exit 1; fi
 check
 "$manager" uninstall <<< UNINSTALL
 [[ ! -e $base && ! -e /var/lib/3x-caddy && ! -L $manager && -f /var/backups/3x-caddy/$manual/ready ]]
 echo 'Verified retention, selective restore, service management and uninstall OK'
+# Reuse the runner as an empty target. Replay the exact bytes delivered over SSH.
+sed -e '/^tx_main "\$@"/i tx_move_pull() { cat "$CACHE/../transfer.gz"; }' "$lab/install.sh.test" > "$lab/move.sh"
+migrate() { bash "$lab/move.sh" --migrate --from 127.0.0.1; }
+cp "$lab/transfer.gz" "$lab/good.gz"
+truncate -s 42 "$lab/transfer.gz"
+if migrate > "$lab/bad-move" 2>&1; then exit 1; fi
+[[ ! -e $base && ! -e /var/lib/3x-caddy ]]
+mv "$lab/good.gz" "$lab/transfer.gz"
+sed '/^    tx_free_ports$/a\    tx_die "simulated destination error"' "$lab/move.sh" > "$lab/move-fail.sh"
+if bash "$lab/move-fail.sh" --migrate --from 127.0.0.1 > "$lab/fail-move" 2>&1; then exit 1; fi
+if ! grep -q 'simulated destination error' "$lab/fail-move"; then tail -n 12 "$lab/fail-move"; exit 1; fi
+[[ ! -e $base && ! -e /var/lib/3x-caddy && ! -e /etc/systemd/system/tx-panel.service ]]
+echo 'Truncated transfer rejected and failed deployment cleaned up OK'
+migrate
+check
+(cd "$base" && sha256sum -c "$lab/origin-files")
+cmp "$base/access.txt" "$lab/pre-move"
+"$manager" check
+[[ -x $base/xray-linux-amd64 && $(readlink "${db%/*}/bin/xray-linux-amd64") == "$base/xray-linux-amd64" ]]
+echo 'Migration preserved credentials, subscription, links, ECH, TLS and website OK'
+"$manager" uninstall <<< UNINSTALL
 # Clean v2 installation with the same two inputs as the one-line command.
 printf 'panel.example.com\nnode.example.com\n' | bash "$lab/install.sh.test" --auto > "$lab/new-install"
 "$manager" version

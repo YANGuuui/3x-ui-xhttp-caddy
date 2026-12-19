@@ -2,7 +2,9 @@
 # 3X-UI + Caddy, Linux with systemd, Bash 5+. Keep the entry point at EOF for piped use.
 
 tx_init() {
-    VERSION=2.0.0
+    VERSION=2.1.0
+    MIGRATING=0
+    MOVE_FROM='' MOVE_SSH_PORT=''
     ENTRY=/usr/local/bin/3x
     REUSE=0
     BASE=/opt/3x-caddy
@@ -363,7 +365,7 @@ tx_menu() {
             ' 9  创建备份                  10  查看与校验备份' \
             '11  恢复指定备份              12  服务管理' \
             '13  日志摘要                  14  安全卸载' \
-            ' 0  退出'
+            '15  更换 VPS 的迁移指引        0  退出'
         read -rp '请选择：' choice || return 0
         arg=''
         case $choice in
@@ -384,6 +386,7 @@ tx_menu() {
             12) read -rp '操作 start / stop / restart / status：' arg; set -- service "${arg:-status}" ;;
             13) set -- logs ;;
             14) set -- uninstall ;;
+            15) set -- migrate ;;
             *) printf '请输入菜单中的编号。\n'; continue ;;
         esac
         bash "$BASE/install.sh" "$@" || printf '操作未完成。\n'
@@ -402,7 +405,8 @@ tx_manage() {
     local op=$1 arg=${2:-}
     case $op in
         version) printf '3x v%s · 3X-UI %s · Caddy %s\n' "$VERSION" "$XUI" "$CADDY"; return 0 ;;
-        help) printf '%s\n' '3x menu | status | check | sync | info | links | qr [序号] | logs' \
+        migrate) tx_move_help; return 0 ;;
+        help) printf '%s\n' '3x menu | status | check | sync | info | links | qr [序号] | logs | migrate' \
             '3x configure | preview | update [--protocols 1,2,9] [--site docs] [--ech|--no-ech]' \
             '3x service [start|stop|restart|status] | backup | backups | verify 名称 | restore 名称 | uninstall [--plan]'; return 0 ;;
     esac
@@ -472,11 +476,232 @@ tx_fast_update() {
     return 0
 }
 
+# The sender is streamed over SSH. It can read an unmodified v2.0 installation.
+# Only snapshot data crosses the wire. Never source the remote installer.
+tx_move_export() (
+    set -euo pipefail
+    umask 077
+    export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+    local base=/opt/3x-caddy state=/var/lib/3x-caddy dir job work file db link
+    ((EUID == 0)) || { echo '旧机需要 root 或免密 sudo。' >&2; exit 1; }
+    exec 8>/run/3x-caddy.lock
+    flock -n 8 || { echo '旧机管理任务正在执行。' >&2; exit 1; }
+    [[ -f $base/configured && ! -e $base/pending && ! -e /var/backups/3x-caddy/pending &&
+       -s $base/access.txt && -s $base/node && -s $base/Caddyfile && -s $base/components ]] ||
+        { echo '需要已完成安装的 v2.0 或更高版本，且没有待恢复任务。' >&2; exit 1; }
+    dir=$(sed -n 's/^Environment=XUI_DB_FOLDER=//p' /etc/systemd/system/tx-panel.service)
+    job=${dir##*/}
+    [[ $job =~ ^setup-[a-f0-9]{12}$ && $dir == "$state/tx-panel/$job" &&
+       ! -L $state && ! -L $state/tx-panel && ! -L $state/tx-caddy &&
+       ! -L $dir && ! -L $dir/bin && -s $dir/x-ui.db && ! -L $dir/x-ui.db ]] || exit 1
+    work=$(mktemp -d /var/tmp/tx-export.XXXXXXXXXX)
+    trap 'rm -rf -- "$work"' EXIT
+    trap 'exit 1' HUP INT TERM
+    cd "$work"
+    mkdir app state
+    printf '%s\n' "$job" > job
+    head -n 1 "$base/components" | cut -d' ' -f1,2 > versions
+    for file in access.txt node Caddyfile site www tls ech-state uses-node-cert configured; do
+        if [[ -e $base/$file ]]; then cp -a -- "$base/$file" app/; fi
+    done
+    cp -a -- "$state/tx-caddy" "$state/tx-panel" state/
+    db=state/tx-panel/$job/x-ui.db
+    # Rebuild only the installer's per-architecture symlinks on the destination.
+    while IFS= read -r -d '' link; do
+        case $link in
+            state/tx-panel/setup-*/bin/*)
+                case $(readlink "$link") in
+                    /opt/3x-caddy/xray-linux-*|/opt/3x-caddy/geo*.dat) rm -- "$link" ;;
+                esac ;;
+        esac
+    done < <(find state -type l -print0)
+    if [[ -n $(find app state ! -type f ! -type d -print -quit) ]]; then
+        echo '发现自定义软链接或特殊文件，请先处理。' >&2; exit 1
+    fi
+    rm -f -- "$db" "$db-wal" "$db-shm" "$db-journal"
+    # Take a transactional snapshot including committed WAL changes, without stopping the source.
+    cd /
+    runuser -u tx-panel -- /bin/bash -c '
+        set -euo pipefail
+        umask 077
+        tmp=$(mktemp -d /var/tmp/tx-sqlite.XXXXXXXXXX)
+        trap "rm -rf -- \"$tmp\"" EXIT
+        sqlite3 -batch -bail -readonly "$1" ".timeout 15000" ".backup $tmp/panel.db" >/dev/null
+        [[ $(sqlite3 -readonly "$tmp/panel.db" "PRAGMA quick_check;") == ok ]]
+        cat "$tmp/panel.db"
+    ' bash "$dir/x-ui.db" > "$work/$db"
+    cd "$work"
+    find app state job versions -type f -print0 | sort -z | xargs -0 sha256sum -- > manifest
+    tar --hard-dereference -cf - app state job versions manifest | gzip -1
+)
+
+tx_move_args() {
+    local host=$1 port=$2
+    if [[ -z $host ]]; then
+        [[ -r /dev/tty ]] || tx_die '请在终端运行，或用 --from 指定旧机。'
+        read -rp '旧 VPS 的 SSH 地址（IP 或 用户名@IP，默认 root）：' host </dev/tty
+        if [[ -z $port ]]; then read -rp '旧机 SSH 端口 [22]：' port </dev/tty; fi
+    fi
+    port=${port:-22}
+    [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && ((port<=65535)) || tx_die 'SSH 端口无效。'
+    MOVE_USER=root
+    if [[ $host == *@* ]]; then MOVE_USER=${host%%@*}; host=${host#*@}; fi
+    [[ $MOVE_USER =~ ^[a-zA-Z_][a-zA-Z0-9_.-]{0,31}$ &&
+       ( $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ || $host =~ ^[a-fA-F0-9:]*:[a-fA-F0-9:]+$ ) ]] ||
+        tx_die '请提供 SSH 主机名或 IP，端口单独填写。'
+    MOVE_HOST=$host MOVE_PORT=$port
+}
+
+tx_move_pull() {
+    local remote='bash -s'
+    if [[ $MOVE_USER != root ]]; then remote='sudo -n bash -s'; fi
+    # Keep passwords and keys in the SSH client. Require normal host-key verification.
+    { declare -f tx_move_export; printf '\ntx_move_export\n'; } |
+        ssh -T -o StrictHostKeyChecking=ask -o ForwardAgent=no -o ClearAllForwardings=yes \
+            -o ConnectTimeout=20 -o ServerAliveInterval=20 -p "$MOVE_PORT" -l "$MOVE_USER" \
+            -- "$MOVE_HOST" "$remote"
+}
+
+tx_move_unpack() (
+    set -euo pipefail
+    local job src_xui src_caddy dir=$TMP/incoming
+    mkdir "$dir"
+    # Extract as an unprivileged user in an otherwise inaccessible staging directory.
+    cd "$dir"
+    chown nobody .
+    gzip -dc "$TMP/transfer.gz" | runuser -u nobody -- tar -xf - --no-same-owner --no-same-permissions --keep-old-files
+    chown root:root .
+    [[ -z $(find . ! -type d ! -type f -print -quit) && -z $(find . -type f -links +1 -print -quit) ]] ||
+        tx_die '迁移数据含有不安全的文件类型。'
+    [[ -s manifest && -s job && -s versions && -f app/configured && -s app/node &&
+       -s app/access.txt && -s app/Caddyfile && -d state/tx-caddy && -d state/tx-panel ]] ||
+        tx_die '迁移数据不完整。'
+    read -r job < job
+    read -r src_xui src_caddy < versions
+    [[ $job =~ ^setup-[a-f0-9]{12}$ && -s state/tx-panel/$job/x-ui.db && -d state/tx-panel/$job/bin ]] ||
+        tx_die '面板目录无效。'
+    [[ $src_xui == "$XUI" && $src_caddy == "$CADDY" ]] ||
+        tx_die '源和目标的组件版本不同，请先在旧机更新到对应版本。'
+    find app state job versions -type f -print0 | sort -z | xargs -0 sha256sum -- > "$TMP/expected"
+    cmp -s manifest "$TMP/expected" || tx_die '迁移数据摘要不一致。'
+    chown -R root:root app state
+    chmod -R u=rwX,go= app state
+    printf '已验证迁移文件清单。\n'
+)
+
+
+tx_move_cancel() {
+    local unit user
+    [[ $BASE == /opt/3x-caddy && $STATE == /var/lib/3x-caddy &&
+       $TMP == /opt/.tx-setup.?????????? && -f $STATE/${TMP##*/} ]] || return 0
+    printf '目标机验证失败，正在撤回本次创建的服务。旧机不受影响。\n' >&2
+    for unit in tx-cert.timer tx-cert.service "$PANEL.service" "$EDGE.service"; do
+        [[ -f $UNITS/$unit ]] || continue
+        systemctl disable --now "$unit" >/dev/null 2>&1 || systemctl stop "$unit" 2>/dev/null
+        rm -f -- "$UNITS/$unit"
+    done
+    systemctl daemon-reload
+    for user in "$PANEL" "$EDGE"; do
+        if [[ $(getent passwd "$user" | cut -d: -f6) == "$STATE/$user" ]]; then userdel "$user"; fi
+    done
+    if [[ -f $BASE/${TMP##*/} ]]; then rm -rf --one-file-system -- "$BASE"; fi
+    rm -rf --one-file-system -- "$STATE"
+}
+
+tx_move_deploy() {
+    local src=$TMP/incoming job file user deadline code=404
+    read -r job < "$src/job"
+    for file in access.txt node Caddyfile site www tls ech-state uses-node-cert configured; do
+        if [[ -e $src/app/$file ]]; then mv -T "$src/app/$file" "$TMP/release/$file"; fi
+    done
+    if [[ -d $TMP/release/www ]]; then
+        find "$TMP/release/www" -type d -exec chmod 755 {} +
+        find "$TMP/release/www" -type f -exec chmod 644 {} +
+    fi
+    chmod 755 "$TMP/release"
+    tx_write_script
+    tx_check_clean
+    mkdir -m755 "$STATE"
+    touch "$STATE/${TMP##*/}" "$TMP/release/${TMP##*/}"
+    MIGRATING=1
+    mv -T "$TMP/release" "$BASE"
+    tx_services # Build local service accounts and the unit, never import remote units.
+    for user in "$EDGE" "$PANEL"; do
+        cp -a -- "$src/state/$user/." "$STATE/$user/"
+        chown -R "$user:$user" "$STATE/$user"
+        chmod 700 "$STATE/$user"
+    done
+    chown root:"$EDGE" "$BASE/Caddyfile"
+    chmod 640 "$BASE/Caddyfile"
+    for file in "$BASE/tls/node.key" "$BASE/tls/node.crt"; do
+        if [[ -f $file ]]; then chown root:"$PANEL" "$file"; chmod 640 "$file"; fi
+    done
+    ln -s "$BASE"/xray-linux-* "$BASE"/*.dat "$STATE/$PANEL/$job/bin/"
+    tx_unit "$PANEL" "$STATE/$PANEL/$job" > "$TMP/unit"
+    install -m644 "$TMP/unit" "$UNITS/$PANEL.service"
+    systemctl daemon-reload
+    MODE=update
+    tx_context
+    [[ $(tx_db 'PRAGMA quick_check;') == ok ]] || tx_die '目标机数据库校验失败。'
+    tx_ports
+    tx_free_ports
+    systemctl start "$EDGE"
+    if [[ $SITE != none ]]; then code=200; fi
+    deadline=$((SECONDS+60))
+    until [[ $(tx_https "$NODE" '' 2>/dev/null || :) == "$code" &&
+             $(tx_https "$PANEL_HOST" '' 2>/dev/null || :) == 404 ]]; do
+        ((SECONDS < deadline)) || tx_die '原证书或 Caddy 配置无法在新机使用，暂不要切换 DNS。'
+        sleep 2
+    done
+    if [[ $SITE != none ]]; then cmp -s "$TMP/body" "$BASE/www/index.html" || tx_die '首页不匹配。'; fi
+    if ((CERT)); then tx_sync initial; fi
+    if ((ECH)); then tx_ech_read "$STATE/$EDGE/caddy/ech/configs"; fi
+    tx_update_verify
+    systemctl enable "$EDGE" "$PANEL"
+    tx_link add
+    MIGRATING=0
+    rm -f -- "$BASE/${TMP##*/}" "$STATE/${TMP##*/}"
+    printf '迁移完成。目标机 HTTPS、面板、订阅和端口通过本机校验。\n'
+    printf '请把 %s 和 %s 的 A / AAAA 记录切换到新机，并检查云防火墙。\n' "$PANEL_HOST" "$NODE"
+    printf '请用原账号、原订阅从外网验证，再停用旧机。快照后的变更不会自动合并。\n'
+}
+
+tx_migrate() {
+    local pkg need free
+    tx_check_clean
+    [[ ! -e $BACKUPS/pending ]] || tx_die '目标机存在未完成的升级。'
+    tx_move_args "$MOVE_FROM" "$MOVE_SSH_PORT"
+    if ! command -v ssh >/dev/null; then
+        case $FAMILY in
+            apt) pkg=openssh-client ;;
+            rpm) pkg=openssh-clients ;;
+            arch) pkg=openssh ;;
+        esac
+        tx_install_deps "$pkg"
+    fi
+    id nobody >/dev/null 2>&1 || tx_die '目标系统缺少 nobody 用户，无法隔离解包。'
+    printf '旧机保持在线，迁移期间请暂停修改配置。请核对旧机 SSH 主机密钥指纹。\n'
+    tx_packages
+    tx_move_pull > "$TMP/transfer.gz" || tx_die 'SSH 传输失败，请检查地址、主机指纹、端口和权限。'
+    tx_move_unpack
+    need=$(du -sk "$TMP/incoming/state" | awk '{print $1+131072}')
+    free=$(df -Pk /var/lib | awk 'END {print $4}')
+    ((free >= need)) || tx_die '新机 /var/lib 可用空间不足。'
+    tx_move_deploy
+}
+
+tx_move_help() {
+    printf '%s\n' '在空白新 VPS 上以 root 运行以下命令，按提示连接本机。' \
+        'curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --migrate' \
+        '本机无需停服。请等新机校验通过后再切换两个域名。'
+}
+
 tx_die() { printf '错误：%s\n' "$*" >&2; exit 1; }
 
 tx_cleanup() {
     local rc=$?
     set +e
+    if ((rc && MIGRATING)); then tx_move_cancel; fi
     if ((rc && STOPPING)); then
         trap - INT TERM HUP
         ( set -e; tx_restore )
@@ -970,8 +1195,12 @@ tx_dns_check() {
 }
 
 tx_preflight() {
-    local p
     tx_dns_check
+    tx_free_ports
+}
+
+tx_free_ports() {
+    local p
     for p in "${TCP[@]}" "${LOCAL_PORTS[@]}" 11111; do
         [[ -z $(ss -H -lnt "sport = :$p") ]] || tx_die "TCP $p 已被占用。"
     done
@@ -1872,7 +2101,9 @@ tx_write_script() {
             tx_result tx_health tx_qr tx_logs tx_service tx_confirm \
             tx_space tx_digest tx_verify_backup tx_backups tx_prune tx_backup_manual \
             tx_rollback tx_uninstall tx_menu tx_manage tx_entry tx_reuse \
-            tx_fast_update tx_apply_snapshot tx_start_services
+            tx_fast_update tx_apply_snapshot tx_start_services tx_free_ports \
+            tx_move_export tx_move_args tx_move_pull tx_move_unpack tx_move_cancel \
+            tx_move_deploy tx_migrate tx_move_help
         printf '%s\n' 'tx_entry "$@"'
     } > "$TMP/release/install.sh"
     bash -n "$TMP/release/install.sh"
@@ -2071,6 +2302,9 @@ tx_main() {
             --auto) AUTO=1 ;;
             --ech) ECH=1; ECH_SET=1 ;;
             --no-ech) ECH=0; ECH_SET=1 ;;
+            --migrate) [[ $MODE == install ]] || tx_die '操作模式冲突。'; MODE=migrate ;;
+            --from) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少旧机地址。'; MOVE_FROM=$2; shift ;;
+            --ssh-port) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少端口。'; MOVE_SSH_PORT=$2; shift ;;
             --detect) [[ $MODE == install ]] || tx_die '操作模式冲突。'; MODE=detect ;;
             --plan) PLAN=1 ;;
             --update|--upgrade) [[ $MODE == install ]] || tx_die '操作模式冲突。'; MODE=update ;;
@@ -2085,6 +2319,7 @@ tx_main() {
                     '  [--site blog|gallery|docs|custom|none] [--site-dir /path/to/public]' \
                     'bash install.sh --detect  # 只读检测系统、包管理器和防火墙' \
                     'bash install.sh --update [--auto] [--protocols 1,2,9] [--site docs] [--ech|--no-ech] [--plan]' \
+                    'bash install.sh --migrate [--from 用户名@旧机IP] [--ssh-port 22]' \
                     'bash /opt/3x-caddy/install.sh --resume' \
                     '安装后运行 sudo 3x 或 sudo 3x help'
                 return 0 ;;
@@ -2092,6 +2327,12 @@ tx_main() {
         esac
         shift
     done
+    if [[ $MODE == migrate ]]; then
+        [[ -z $SELECTION && -z $PANEL_HOST && -z $NODE && -z $SITE_DIR && $SITE_SET == 0 && $ECH_SET == 0 && $AUTO == 0 && $PLAN == 0 ]] ||
+            tx_die '迁移沿用原配置，仅接受 --from 和 --ssh-port。'
+    elif [[ -n $MOVE_FROM || -n $MOVE_SSH_PORT ]]; then
+        tx_die '--from 和 --ssh-port 仅用于 --migrate。'
+    fi
     if [[ $MODE == detect ]]; then
         tx_detect
         if [[ -n $SELECTION ]]; then tx_select "$SELECTION"; tx_ports; fi
@@ -2124,7 +2365,7 @@ tx_main() {
         tx_update_choices
         return 0
     fi
-    if [[ $MODE == install ]]; then tx_check_clean; fi
+    if [[ $MODE == install || $MODE == migrate ]]; then tx_check_clean; fi
     if [[ $MODE != sync ]]; then tx_deps; fi
     exec 9>/run/3x-caddy.lock
     if [[ $MODE == sync ]]; then
@@ -2140,6 +2381,10 @@ tx_main() {
     fi
     [[ -d /opt ]] || install -d -m755 /opt
     TMP=$(mktemp -d /opt/.tx-setup.XXXXXXXXXX)
+    if [[ $MODE == migrate ]]; then
+        tx_migrate
+        return 0
+    fi
     if [[ $MODE == update ]]; then
         tx_update
         return 0

@@ -5,6 +5,21 @@ cd "$(dirname "$0")/.."
 source ./install.sh
 tx_init
 tx_domain panel.example.com
+(
+    tx_move_args admin@192.0.2.5 2222
+    [[ $MOVE_USER == admin && $MOVE_HOST == 192.0.2.5 && $MOVE_PORT == 2222 ]]
+    tx_move_args 2001:db8::1 ''
+    [[ $MOVE_USER == root && $MOVE_PORT == 22 ]]
+    for bad in '-oProxyCommand=test' 'foo@bad@host' 'foo;id' 'ssh://host' 'a/c'; do
+        if (tx_move_args "$bad" 22) 2>/dev/null; then exit 1; fi
+    done
+    for bad in 0 65536 -2 abc 0022; do
+        if (tx_move_args host "$bad") 2>/dev/null; then exit 1; fi
+    done
+    if bash install.sh --migrate --site none --from host 2>/dev/null; then exit 1; fi
+    if bash install.sh --from host --plan 2>/dev/null; then exit 1; fi
+)
+echo 'Migration arguments and conflicting flags OK'
 for host in 'bad' '1.2.3.4' 'p..example.com' 'https://panel.test' 'p.example.com:443' 'a;touch.test'; do
     if tx_domain "$host"; then exit 1; fi
 done
