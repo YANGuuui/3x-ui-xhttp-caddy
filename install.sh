@@ -569,7 +569,10 @@ tx_move_unpack() (
     # Extract as an unprivileged user in an otherwise inaccessible staging directory.
     cd "$dir"
     chown nobody .
+    # Preserve the source website's public-read bits without enabling extra permissions.
+    umask 022
     gzip -dc "$TMP/transfer.gz" | runuser -u nobody -- tar -xf - --no-same-owner --no-same-permissions --keep-old-files
+    umask 077
     chown root:root .
     [[ -z $(find . ! -type d ! -type f -print -quit) && -z $(find . -type f -links +1 -print -quit) ]] ||
         tx_die '迁移数据含有不安全的文件类型。'
@@ -585,7 +588,8 @@ tx_move_unpack() (
     find app state job versions -type f -print0 | sort -z | xargs -0 sha256sum -- > "$TMP/expected"
     cmp -s manifest "$TMP/expected" || tx_die '迁移数据摘要不一致。'
     chown -R root:root app state
-    chmod -R u=rwX,go= app state
+    chmod -R u=rwX,go= state
+    find app -mindepth 1 -maxdepth 1 ! -name www -exec chmod -R u=rwX,go= {} +
     printf '已验证迁移文件清单。\n'
 )
 
@@ -615,8 +619,8 @@ tx_move_deploy() {
         if [[ -e $src/app/$file ]]; then mv -T "$src/app/$file" "$TMP/release/$file"; fi
     done
     if [[ -d $TMP/release/www ]]; then
-        find "$TMP/release/www" -type d -exec chmod 755 {} +
-        find "$TMP/release/www" -type f -exec chmod 644 {} +
+        find "$TMP/release/www" -type d -exec chmod u=rwx,go-w {} +
+        find "$TMP/release/www" -type f -exec chmod u=rw,go-wx {} +
     fi
     chmod 755 "$TMP/release"
     tx_write_script
@@ -648,8 +652,9 @@ tx_move_deploy() {
     systemctl start "$EDGE"
     if [[ $SITE != none ]]; then code=200; fi
     deadline=$((SECONDS+60))
-    until [[ $(tx_https "$NODE" '' 2>/dev/null || :) == "$code" &&
-             $(tx_https "$PANEL_HOST" '' 2>/dev/null || :) == 404 ]]; do
+    # tx_https saves the most recent body. Keep the site response for cmp.
+    until [[ $(tx_https "$PANEL_HOST" '' 2>/dev/null || :) == 404 &&
+             $(tx_https "$NODE" '' 2>/dev/null || :) == "$code" ]]; do
         ((SECONDS < deadline)) || tx_die '原证书或 Caddy 配置无法在新机使用，暂不要切换 DNS。'
         sleep 2
     done

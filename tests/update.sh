@@ -198,6 +198,7 @@ sleep 3
 # its own keys; keep the stream private and discard the server before import.
 "$manager" migrate | grep -q -- --migrate
 echo '<!-- user edit survives migration -->' >> "$base/www/index.html"
+install -m600 /dev/null "$base/www/private-test.txt"
 cp "$base/access.txt" "$lab/pre-move"
 (cd "$base" && sha256sum www/index.html Caddyfile tls/node.crt tls/node.key ech-state) > "$lab/origin-files"
 if bash "$lab/install.sh.test" --migrate --from localhost > "$lab/refusal" 2>&1; then exit 1; fi
@@ -251,6 +252,7 @@ migrate
 check
 (cd "$base" && sha256sum -c "$lab/origin-files")
 cmp "$base/access.txt" "$lab/pre-move"
+[[ $(stat -c %a "$base/www/private-test.txt") == 600 && $(stat -c %a "$base/access.txt") == 600 ]]
 "$manager" check
 [[ -x $base/xray-linux-amd64 && $(readlink "${db%/*}/bin/xray-linux-amd64") == "$base/xray-linux-amd64" ]]
 echo 'Migration preserved credentials, subscription, links, ECH, TLS and website OK'
