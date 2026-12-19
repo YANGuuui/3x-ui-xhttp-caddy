@@ -25,10 +25,10 @@ echo "d95ce3963fd82913d6b5dcf04169fc6d816b5ca8f420d18f6eedea95564001ce  $lab/ori
 sed -i -e 's/XUI=3.12.0/XUI=3.11.0/' -e 's/CADDY=2.11.9/CADDY=2.11.8/' \
     -e 's/1ec662ba9339c97e827e8f6ddf6f3487421203dc95151bb587f68399416bafd2/0ddfa4702f595442e2962acd81addc768fdacaa4ff2672c971a0463dae744916/' \
     -e 's/5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb/f032f8805e4df2ce5e1a8a624495c91e9ff763d8ff3ceddadd4784a07c472f40/' "$lab/original"
-printf '127.0.0.1 panel.example.com node.example.com\n' >> /etc/hosts
+printf '127.0.0.1 panel.example.com node.example.com web.example.com next.example.com\n' >> /etc/hosts
 openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
     -keyout "$lab/node.key" -out "$lab/node.crt" -days 1 -subj '/CN=node.example.com' \
-    -addext 'subjectAltName=DNS:node.example.com,DNS:panel.example.com'
+    -addext 'subjectAltName=DNS:node.example.com,DNS:panel.example.com,DNS:web.example.com,DNS:next.example.com'
 cat /etc/ssl/certs/ca-certificates.crt "$lab/node.crt" > "$lab/bundle.pem"
 export CURL_CA_BUNDLE="$lab/bundle.pem" SSL_CERT_FILE="$lab/bundle.pem"
 # systemd does not inherit the test shell's private CA bundle.
@@ -101,7 +101,7 @@ before_pid=$(systemctl show tx-panel tx-caddy -p MainPID)
 update > "$lab/result"
 grep -q '已是最新版' "$lab/result"
 [[ $(systemctl show tx-panel tx-caddy -p MainPID) == "$before_pid" ]]
-sed 's/^    VERSION=2.2.0$/    VERSION=2.2.1/' "$lab/install.sh.test" > "$lab/script-only"
+sed 's/^    VERSION=2.3.0$/    VERSION=2.3.1/' "$lab/install.sh.test" > "$lab/script-only"
 bash "$lab/script-only" --update --auto > "$lab/result"
 grep -q '仅更新管理脚本' "$lab/result"
 [[ $(systemctl show tx-panel tx-caddy -p MainPID) == "$before_pid" ]]
@@ -200,6 +200,10 @@ sleep 3
 echo '<!-- user edit survives migration -->' >> "$base/www/index.html"
 install -m600 /dev/null "$base/www/private-test.txt"
 cp "$base/access.txt" "$lab/pre-move"
+pass='isolated-ci-only-2026'
+printf '%s\n%s\n' "$pass" "$pass" | "$manager" export
+bundle=$(find /var/backups/3x-caddy -name migration.gpg -print -quit)
+[[ -s $bundle && $(stat -c %a "$bundle") == 600 ]]
 (cd "$base" && sha256sum www/index.html Caddyfile tls/node.crt tls/node.key ech-state) > "$lab/origin-files"
 if bash "$lab/install.sh.test" --migrate --from localhost > "$lab/refusal" 2>&1; then exit 1; fi
 grep -q '不会覆盖' "$lab/refusal"
@@ -243,9 +247,14 @@ truncate -s 42 "$lab/transfer.gz"
 if migrate > "$lab/bad-move" 2>&1; then exit 1; fi
 [[ ! -e $base && ! -e /var/lib/3x-caddy ]]
 mv "$lab/good.gz" "$lab/transfer.gz"
-sed '/^    tx_free_ports$/a\    tx_die "simulated destination error"' "$lab/move.sh" > "$lab/move-fail.sh"
+bash "$lab/move.sh" --migrate --from 127.0.0.1 --plan
+if bash "$lab/move.sh" --import "$bundle" --plan <<< wrong > "$lab/wrong" 2>&1; then exit 1; fi
+grep -q '解密失败' "$lab/wrong"
+bash "$lab/move.sh" --import "$bundle" --plan <<< "$pass"
+[[ ! -e $base && ! -e /var/lib/3x-caddy && ! -e /etc/systemd/system/tx-panel.service ]]
+sed '/^    tx_move_compare$/i\    echo corrupt >> "$BASE/www/index.html"' "$lab/move.sh" > "$lab/move-fail.sh"
 if bash "$lab/move-fail.sh" --migrate --from 127.0.0.1 > "$lab/fail-move" 2>&1; then exit 1; fi
-if ! grep -q 'simulated destination error' "$lab/fail-move"; then tail -n 12 "$lab/fail-move"; exit 1; fi
+if ! grep -q '网站内容与快照不一致' "$lab/fail-move"; then tail -n 12 "$lab/fail-move"; exit 1; fi
 [[ ! -e $base && ! -e /var/lib/3x-caddy && ! -e /etc/systemd/system/tx-panel.service ]]
 echo 'Truncated transfer rejected and failed deployment cleaned up OK'
 migrate
@@ -256,6 +265,30 @@ cmp "$base/access.txt" "$lab/pre-move"
 "$manager" check
 [[ -x $base/xray-linux-amd64 && $(readlink "${db%/*}/bin/xray-linux-amd64") == "$base/xray-linux-amd64" ]]
 echo 'Migration preserved credentials, subscription, links, ECH, TLS and website OK'
+"$manager" uninstall <<< UNINSTALL
+sed '/^tx_main "\$@"/i tx_download() { exit 91; }' "$lab/install.sh.test" > "$lab/offline"
+bash "$lab/offline" --import "$bundle" <<< "$pass"
+check
+cmp "$base/access.txt" "$lab/pre-move"
+(cd "$base" && sha256sum -c "$lab/origin-files")
+"$manager" doctor
+"$manager" domain panel web.example.com --plan
+cmp "$base/access.txt" "$lab/pre-move"
+sed '/^    tx_update_selection$/a\    tx_die "simulated switch error"' "$base/install.sh" > "$lab/switch-error"
+if bash "$lab/switch-error" domain panel web.example.com <<< CHANGE > "$lab/sw-log" 2>&1; then exit 1; fi
+if ! grep -q 'simulated switch error' "$lab/sw-log"; then tail -n 8 "$lab/sw-log"; exit 1; fi
+cmp "$base/access.txt" "$lab/pre-move"
+"$manager" check
+"$manager" domain panel web.example.com <<< CHANGE
+cmp <(sed -n '2,4p' "$base/access.txt") <(sed -n '2,4p' "$lab/pre-move")
+grep -q '^面板 https://web.example.com/' "$base/access.txt"
+head -n 3 "$base/access.txt" > "$lab/new-panel"
+"$manager" domain node next.example.com <<< CHANGE
+cmp <(head -n 3 "$base/access.txt") "$lab/new-panel"
+cmp <(sed -n '4p' "$base/access.txt") <(sed -n '4s/node.example.com/next.example.com/p' "$lab/pre-move")
+[[ $(sqlite3 "$db" "SELECT count(*) FROM hosts WHERE address='node.example.com';") == 0 ]]
+"$manager" doctor
+echo 'Offline deployment without downloads, domain rollback and independent changes OK'
 "$manager" uninstall <<< UNINSTALL
 # Cancel the custom path before dependency changes, then use the two-domain entry.
 printf '2\npanel.example.com\nnode.example.com\n\nn\n3\n\n\nn\n' | bash "$lab/install.sh.test" > "$lab/cancel"

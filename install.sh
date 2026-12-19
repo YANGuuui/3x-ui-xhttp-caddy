@@ -2,9 +2,9 @@
 # 3X-UI + Caddy, Linux with systemd, Bash 5+. Keep the entry point at EOF for piped use.
 
 tx_init() {
-    VERSION=2.2.0
+    VERSION=2.3.0
     MIGRATING=0
-    MOVE_FROM='' MOVE_SSH_PORT=''
+    MOVE_FROM='' MOVE_SSH_PORT='' MOVE_FILE=''
     ENTRY=/usr/local/bin/3x
     REUSE=0
     BASE=/opt/3x-caddy
@@ -119,7 +119,7 @@ tx_result() {
 }
 
 tx_health() {
-    local failures=0 unit host status=404 stored addr
+    local failures=0 unit host status=404 stored addr code
     MODE=update PLAN=1
     tx_context
     printf '本机检查（公网 TCP、UDP 和客户端握手需从外部验证）\n'
@@ -140,13 +140,19 @@ tx_health() {
              -verify_return_error </dev/null > "$TMP/cert" 2>/dev/null &&
              openssl x509 -in "$TMP/cert" -checkend 0 -noout >/dev/null 2>&1; then
             tx_result ok "TLS $host $(openssl x509 -in "$TMP/cert" -enddate -noout)"
+            if ! openssl x509 -in "$TMP/cert" -checkend 604800 -noout >/dev/null; then
+                printf '[提示] %s 证书将在 7 天内到期，请核对 Caddy 续签日志。\n' "$host"
+            fi
             if [[ $host == "$NODE" && $CERT == 1 ]]; then
                 if [[ -s $TLS/node.crt && -s $TLS/node.key &&
                       $(openssl x509 -in "$TMP/cert" -fingerprint -sha256 -noout) == "$(openssl x509 -in "$TLS/node.crt" -fingerprint -sha256 -noout)" ]]; then
-                    tx_result ok 'UDP 节点证书与在线证书一致'
+                    if openssl pkey -in "$TLS/node.key" -passin pass: -pubout > "$TMP/pub" 2>/dev/null &&
+                        openssl x509 -in "$TLS/node.crt" -pubkey -noout | cmp -s - "$TMP/pub"; then
+                        tx_result ok 'UDP 节点证书和密钥一致'
+                    else tx_result fail 'UDP 密钥与证书不匹配，请核对备份及同步服务'; fi
                 else tx_result fail 'UDP 节点证书不同步'; fi
             fi
-        else tx_result fail "TLS $host"; fi
+        else tx_result fail "TLS $host 验证失败，请检查证书有效期、域名、信任链和 443 监听"; fi
     done
     if [[ $SITE != none ]]; then status=200; fi
     if [[ $(tx_https "$NODE" '' || :) == "$status" ]] && { [[ $SITE == none ]] || cmp -s "$TMP/body" "$BASE/www/index.html"; }; then
@@ -156,13 +162,19 @@ tx_health() {
         tx_result ok '面板登录页'
     else tx_result fail '面板登录页'; fi
     if ((ECH)); then
-        tx_ech_read "$STATE/$EDGE/caddy/ech/configs"
-        read -r _ _ _ stored < "$BASE/ech-state"
-        if [[ $stored == "$ECH_LIST" ]]; then
+        if ECH_LIST=$(tx_ech_read "$STATE/$EDGE/caddy/ech/configs"; printf '%s' "$ECH_LIST") &&
+            read -r _ _ _ stored < "$BASE/ech-state" && [[ -n $ECH_LIST && $stored == "$ECH_LIST" ]]; then
             tx_result ok "ECH 配置一致，上次写入 $(stat -c %y "$BASE/ech-state")"
         else tx_result fail 'ECH 配置未同步，请执行 3x sync'; fi
     fi
-    if [[ $(tx_https "$NODE" "$SUB_PATH/$SUB_ID" || :) == 200 ]] && (tx_validate); then
+    code=$(tx_https "$NODE" "$SUB_PATH/$SUB_ID" 2>/dev/null || :)
+    if [[ $code != 200 ]]; then
+        case $code in
+            404|403|401) tx_result fail "订阅 HTTP $code，请核对订阅路径、客户状态和访问权限" ;;
+            5??) tx_result fail "订阅 HTTP $code，请检查 $PANEL、反向代理与本机 $SUB 端口" ;;
+            *) tx_result fail "订阅请求失败（${code:-无响应}），请检查本机 TLS 和 Caddy 路由" ;;
+        esac
+    elif (tx_validate); then
         tx_result ok "订阅覆盖 ${#KEYS[@]} 个受管入站"
         if ! diff -q <(grep -E '^(vless|hysteria2|tuic|ss|trojan|vmess)://' "$BASE/access.txt" | sort) \
               <(sort "$TMP/links") >/dev/null; then
@@ -372,7 +384,8 @@ tx_menu() {
             ' 9  创建备份                  10  查看与校验备份' \
             '11  恢复指定备份              12  服务管理' \
             '13  日志摘要                  14  安全卸载' \
-            '15  更换 VPS 的迁移指引        0  退出'
+            '15  更换 VPS 的迁移指引       16  单独更换域名' \
+            '17  导出加密迁移包            18  故障诊断' ' 0  退出'
         read -rp '请选择：' choice || return 0
         arg=''
         case $choice in
@@ -394,6 +407,9 @@ tx_menu() {
             13) set -- logs ;;
             14) set -- uninstall ;;
             15) set -- migrate ;;
+            16) set -- domain ;;
+            17) set -- export ;;
+            18) set -- doctor ;;
             *) printf '请输入菜单中的编号。\n'; continue ;;
         esac
         bash "$BASE/install.sh" "$@" || printf '操作未完成。\n'
@@ -414,6 +430,7 @@ tx_manage() {
         version) printf '3x v%s · 3X-UI %s · Caddy %s\n' "$VERSION" "$XUI" "$CADDY"; return 0 ;;
         migrate) tx_move_help; return 0 ;;
         help) printf '%s\n' '3x menu | status | check | sync | info | links | qr [序号] | logs | migrate' \
+            '3x doctor | domain panel|node 新域名 [--plan] | export [--data-only]' \
             '3x configure | preview | update [--protocols 1,2,9] [--site docs] [--ech|--no-ech]' \
             '3x service [start|stop|restart|status] | backup | backups | verify 名称 | restore 名称 | uninstall [--plan]'; return 0 ;;
     esac
@@ -426,9 +443,13 @@ tx_manage() {
         update) shift; tx_latest --update --auto "$@"; return 0 ;;
         configure) tx_main --update; return 0 ;;
     esac
-    exec 9>/run/3x-caddy.lock
-    flock -n 9 || tx_die '另一个管理任务正在运行。'
-    TMP=$(mktemp -d /run/tx-setup.XXXXXXXXXX)
+    if [[ $op == export ]]; then
+        TMP=$(mktemp -d /opt/.tx-setup.XXXXXXXXXX)
+    else
+        exec 9>/run/3x-caddy.lock
+        flock -n 9 || tx_die '另一个管理任务正在运行。'
+        TMP=$(mktemp -d /run/tx-setup.XXXXXXXXXX)
+    fi
     trap tx_cleanup EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
@@ -439,6 +460,9 @@ tx_manage() {
     case $op in
         status) tx_status ;;
         check) tx_health ;;
+        doctor) tx_doctor ;;
+        domain) shift; tx_change_domain "$@" ;;
+        export) (($# <= 2)) || tx_die '请用 3x export [--data-only]'; tx_export_bundle "$arg" ;;
         sync)
             read -r NODE < "$BASE/node"
             tx_renew
@@ -506,6 +530,10 @@ tx_move_export() (
     trap 'exit 1' HUP INT TERM
     cd "$work"
     mkdir app
+    if [[ -n ${1:-} ]]; then
+        mkdir app/payload
+        cp "$1/ui.tgz" "$1/caddy.tgz" app/payload/
+    fi
     printf '%s\n' "$job" > job
     head -n 1 "$base/components" | cut -d' ' -f1,2 > versions
     for file in access.txt node Caddyfile site www tls ech-state uses-node-cert configured; do
@@ -689,6 +717,7 @@ tx_move_deploy() {
     if ((CERT)); then tx_sync initial; fi
     if ((ECH)); then tx_ech_read "$STATE/$EDGE/caddy/ech/configs"; fi
     tx_update_verify
+    tx_move_compare
     systemctl enable "$EDGE" "$PANEL"
     tx_link add
     MIGRATING=0
@@ -699,10 +728,11 @@ tx_move_deploy() {
 }
 
 tx_migrate() {
-    local pkg need free
+    local pkg
     tx_check_clean
     [[ ! -e $BACKUPS/pending ]] || tx_die '目标机存在未完成的升级。'
-    if ! command -v ssh >/dev/null; then
+    if [[ -z $MOVE_FILE ]] && ! command -v ssh >/dev/null; then
+        if ((PLAN)); then tx_die '预检需要 SSH 客户端。'; fi
         case $FAMILY in
             apt) pkg=openssh-client ;;
             rpm) pkg=openssh-clients ;;
@@ -711,15 +741,18 @@ tx_migrate() {
         tx_install_deps "$pkg"
     fi
     id nobody >/dev/null 2>&1 || tx_die '目标系统缺少 nobody 用户，无法隔离解包。'
-    printf '旧机保持在线，迁移期间请暂停修改配置。请核对旧机 SSH 主机密钥指纹。\n'
-    printf '\n[2/4] 连接旧机并校验快照，旧机继续运行。\n'
-    tx_move_pull > "$TMP/transfer.gz" || tx_die 'SSH 传输失败，请检查地址、主机指纹、端口和权限。'
+    if [[ -n $MOVE_FILE ]]; then
+        printf '\n[2/4] 解密并校验迁移包。\n'
+        tx_gpg import
+    else
+        printf '\n[2/4] 连接旧机，请核对 SSH 主机密钥指纹，暂时停止修改配置。\n'
+        tx_move_pull > "$TMP/transfer.gz" || tx_die 'SSH 传输失败，请检查地址、主机指纹、端口和权限。'
+    fi
     tx_move_unpack
-    printf '\n[3/4] 下载并验证目标架构的组件。\n'
+    tx_move_probe
+    if ((PLAN)); then printf '预检结束，未部署服务，未切换 DNS。\n'; return 0; fi
+    printf '\n[3/4] 准备并验证目标架构的组件。\n'
     tx_packages
-    need=$(du -sk "$TMP/incoming/state" | awk '{print $1+131072}')
-    free=$(df -Pk /var/lib | awk 'END {print $4}')
-    ((free >= need)) || tx_die '新机 /var/lib 可用空间不足。'
     printf '\n[4/4] 导入数据并检查本机 HTTPS、面板和订阅。\n'
     tx_move_deploy
 }
@@ -727,7 +760,287 @@ tx_migrate() {
 tx_move_help() {
     printf '%s\n' '在空白新 VPS 上以 root 运行以下命令，按提示连接本机。' \
         'curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --migrate' \
+        '新机追加 --plan 可单独预检。也可在本机运行 sudo 3x export，安全复制加密包和 install.sh 到新机。' \
+        'sudo bash install.sh --import /root/migration.gpg [--plan]' \
         '本机无需停服。请等新机校验通过后再切换两个域名。'
+}
+
+tx_http_get() {
+    local url=$1 file=$2 accept=$3 attempt
+    for attempt in 1 2 3; do
+        if curl -qfsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 480 \
+            -H "Accept: $accept" -o "$file.part" "$url" && [[ -s $file.part ]]; then
+            mv -f "$file.part" "$file" || return 1
+            return 0
+        fi
+        rm -f -- "$file.part"
+        if ((attempt < 3)); then
+            printf 'GitHub 下载失败，%s 秒后重试。\n' "$attempt" >&2
+            sleep "$attempt"
+        fi
+    done
+    return 1
+}
+
+tx_fetch() {
+    local url=$1 file=$2 repo endpoint name id alt accept=application/octet-stream
+    if tx_http_get "$url" "$file" "$accept"; then return 0; fi
+    printf '正在切换到 GitHub 官方 API。\n' >&2
+    if [[ $url =~ ^https://raw\.githubusercontent\.com/YANGuuui/3x-ui-xhttp-caddy/([a-f0-9]{40})/(sites/[a-z]+/[A-Za-z0-9_.-]+)$ ]]; then
+        alt="https://api.github.com/repos/YANGuuui/3x-ui-xhttp-caddy/contents/${BASH_REMATCH[2]}?ref=${BASH_REMATCH[1]}"
+        accept=application/vnd.github.raw+json
+    else
+        if [[ $url =~ ^https://github\.com/(MHSanaei/3x-ui|caddyserver/caddy)/releases/download/(v[0-9.]+)/([A-Za-z0-9_.-]+)$ ]]; then
+            repo=${BASH_REMATCH[1]} endpoint=tags/${BASH_REMATCH[2]} name=${BASH_REMATCH[3]}
+        elif [[ $url =~ ^https://github\.com/YANGuuui/3x-ui-xhttp-caddy/releases/latest/download/(install\.sh|SHA256SUMS)$ ]]; then
+            repo=YANGuuui/3x-ui-xhttp-caddy endpoint=latest name=${BASH_REMATCH[1]}
+        else tx_die '下载地址没有受信的备用来源。'; fi
+        tx_http_get "https://api.github.com/repos/$repo/releases/$endpoint" "$file.json" application/vnd.github+json ||
+            tx_die 'GitHub 发布信息不可用，请检查网络或 API 限额。'
+        id=$(jq -er --arg n "$name" '.assets[] | select(.name==$n) | .id' "$file.json") || tx_die '找不到发布文件。'
+        [[ $id =~ ^[1-9][0-9]*$ ]] || tx_die '发布文件 ID 无效。'
+        rm -f "$file.json"
+        alt="https://api.github.com/repos/$repo/releases/assets/$id"
+    fi
+    tx_http_get "$alt" "$file" "$accept" || tx_die '两个 GitHub 地址均无法下载，请检查网络。'
+}
+
+tx_doctor() {
+    local unit p proto rows local_ips host addr
+    MODE=update PLAN=1
+    for unit in "$EDGE" "$PANEL"; do
+        if ! systemctl is-active --quiet "$unit"; then
+            printf '[异常] %s 未运行，请用 journalctl -u %s -n 30 检查启动错误。\n' "$unit" "$unit"
+        elif ! systemctl is-enabled --quiet "$unit"; then
+            printf '[提示] %s 未启用开机自启。\n' "$unit"
+        fi
+    done
+    if ! (tx_context); then
+        tx_die '无法读取受管配置，请核对面板数据库、服务单元与 access.txt。'
+    fi
+    tx_context
+    tx_ports
+    for proto in tcp udp; do
+        local -a ports=()
+        if [[ $proto == tcp ]]; then ports=("${TCP[@]}" "${LOCAL_PORTS[@]}"); else ports=("${UDP[@]}"); fi
+        for p in "${ports[@]}"; do
+            rows=$(ss -H -ln"${proto:0:1}" "sport = :$p" || :)
+            if [[ -z $rows ]]; then
+                unit=$PANEL
+                if [[ $p == 80 || $p == 443 ]]; then unit=$EDGE; fi
+                printf '[异常] %s %s 没有监听，请检查 %s 的日志与端口配置。\n' "${proto^^}" "$p" "$unit"
+            fi
+        done
+    done
+    local_ips=$(tx_local_ips || :)
+    for host in "$PANEL_HOST" "$NODE"; do
+        addr=$(tx_resolve "$host" || :)
+        if [[ -z $addr ]]; then printf '[异常] %s 无解析结果，请核对 A / AAAA 和系统解析器。\n' "$host"
+        else
+            while read -r p; do
+                if ! grep -Fxq "$p" <<< "$local_ips"; then
+                    printf '[提示] %s 解析到 %s，本机接口未列出此地址。请核对 CDN、NAT 或过期记录。\n' "$host" "$p"
+                fi
+            done <<< "$addr"
+        fi
+    done
+    tx_health
+}
+
+# Edit only the named site labels and Caddy's own ECH directive.
+tx_change_domain() {
+    local kind=${1:-} new=${2:-} flag=${3:-} old old_node old_panel addr deadline code=404 k id
+    [[ $# -le 3 && ( -z $flag || $flag == --plan ) ]] || tx_die '用法 3x domain panel|node 新域名 [--plan]'
+    PLAN=1 MODE=update
+    tx_context
+    old_node=$NODE old_panel=$PANEL_HOST
+    printf '现有面板 %s，节点 %s\n' "$PANEL_HOST" "$NODE"
+    if [[ -z $kind ]]; then tx_read kind '更换 1 面板域名 / 2 节点域名：'; fi
+    case $kind in
+        1|panel) old=$PANEL_HOST ;;
+        2|node) old=$NODE ;;
+        *) tx_die '请选择 panel 或 node。' ;;
+    esac
+    if [[ -z $new ]]; then tx_read new '已解析到本机的新域名：'; fi
+    new=$(tx_normalize_host "$new") || tx_die '新域名格式无效。'
+    [[ $new != "$NODE" && $new != "$PANEL_HOST" ]] || tx_die '请选择与当前两个域名不同的新域名。'
+    printf '计划将 %s 换为 %s，保留账号、密码、路径、用户和节点密钥。\n' "$old" "$new"
+    if [[ $old == "$NODE" ]]; then
+        printf '节点、网站和订阅的主机名将变化。需重新导入订阅。面板地址不变。\n'
+        NODE=$new
+    else
+        printf '只有面板地址变化，订阅网址不变。若启用 ECH，请在切换后刷新订阅。\n'
+        PANEL_HOST=$new
+    fi
+    awk -v old="$old" -v new="$new" -v ech="$ECH" -v panel="$old_panel" '
+        $1==old && $2=="{" && NF==2 {sub(/^[[:space:]]*[^[:space:]]+/,new); sites++}
+        $1=="ech" && $2==old && NF==2 {print "    ech " new; keys++;next}
+        {print}
+        END {if (sites!=1 || (old==panel && ech && keys!=1)) exit 1}
+    ' "$BASE/Caddyfile" > "$TMP/Caddyfile" || tx_die 'Caddyfile 含自定义域名配置，无法安全修改。'
+    addr=$(tx_resolve "$new" || :)
+    [[ -n $addr ]] || tx_die '新域名尚未解析。请先配置 DNS。'
+    printf '解析结果 %s\n' "${addr//$'\n'/ }"
+    printf '请确认新域名指向本机，签发证书时建议使用仅 DNS。切换会短暂停服，原域名不再由脚本提供服务。\n'
+    if [[ $flag == --plan ]]; then return 0; fi
+    tx_confirm CHANGE '将创建完整备份并检查新域名的证书和订阅。'
+    PLAN=0
+    tx_snapshot
+    install -g "$EDGE" -m640 "$TMP/Caddyfile" "$BASE/Caddyfile"
+    systemctl start "$EDGE"
+    if [[ $SITE != none ]]; then code=200; fi
+    printf '等待新域名证书和 HTTPS，最长约 5 分钟…\n'
+    deadline=$((SECONDS+300))
+    until [[ $(tx_https "$PANEL_HOST" '' 2>/dev/null || :) == 404 &&
+             $(tx_https "$NODE" '' 2>/dev/null || :) == "$code" ]]; do
+        ((SECONDS < deadline)) || tx_die '新域名 HTTPS 验证失败，将恢复原服务。'
+        sleep 2
+    done
+    if [[ $SITE != none ]]; then cmp -s "$TMP/body" "$BASE/www/index.html" || tx_die '首页校验失败。'; fi
+    if ((CERT)); then tx_sync initial; fi
+    if ((ECH)); then tx_ech_read "$STATE/$EDGE/caddy/ech/configs"; fi
+    if [[ $old == "$old_node" ]]; then
+        for k in "${!IN_ID[@]}"; do
+            id=${IN_ID[k]}
+            tx_db "UPDATE hosts SET address='$new',
+                sni=CASE WHEN sni='$old' THEN '$new' ELSE sni END,
+                snis=replace(snis,'\"$old\"','\"$new\"'),
+                host_header=CASE WHEN host_header='$old' THEN '$new' ELSE host_header END
+                WHERE id=${HOST_ID[k]} AND inbound_id=$id AND address='$old';"
+            case $k in
+                2) tx_db "UPDATE inbounds SET stream_settings=json_set(stream_settings,'$.tlsSettings.serverName','$new')
+                    WHERE id=$id AND json_extract(stream_settings,'$.tlsSettings.serverName')='$old';" ;;
+                3) tx_db "UPDATE inbounds SET settings=json_set(settings,'$.server.sni','$new')
+                    WHERE id=$id AND json_extract(settings,'$.server.sni')='$old';" ;;
+                9) tx_db "UPDATE inbounds SET stream_settings=json_set(stream_settings,'$.realitySettings.serverNames[0]','$new')
+                    WHERE id=$id AND json_extract(stream_settings,'$.realitySettings.serverNames[0]')='$old';" ;;
+            esac
+        done
+        tx_db "UPDATE settings SET value=replace(value,'https://$old/','https://$new/') WHERE key='subURI' AND value LIKE 'https://$old/%';"
+        printf '%s\n' "$NODE" > "$BASE/node"
+    fi
+    tx_update_selection
+    {
+        printf '面板 https://%s/%s/\n' "$PANEL_HOST" "$ADMIN_PATH"
+        sed -n '2,3p' "$BASE/access.txt"
+        printf '订阅 https://%s/%s/%s\n' "$NODE" "$SUB_PATH" "$SUB_ID"
+    } > "$TMP/header"
+    install -m600 "$TMP/header" "$BASE/access.txt"
+    tx_context
+    tx_update_verify
+    if [[ $old == "$old_node" ]] && grep -Fq "@$old:" "$TMP/links"; then
+        tx_die '订阅仍含旧地址，已停止切换。'
+    fi
+    rm -f -- "$BACKUPS/pending"
+    STOPPING=0
+    printf '域名切换完成。请在私密终端运行 sudo 3x info 获取最新地址。备份 %s\n' "$SNAP"
+    tx_prune
+}
+
+tx_gpg() {
+    local purpose=$1 secret repeat
+    if ! command -v gpg >/dev/null; then
+        if ((PLAN)); then tx_die '预检需要 gpg，请先安装 GnuPG。'; fi
+        tx_platform /etc
+        tx_manager
+        if [[ $FAMILY == rpm ]]; then tx_install_deps gnupg2; else tx_install_deps gnupg; fi
+    fi
+    mkdir -m700 "$TMP/gpg"
+    tx_input
+    tx_read secret '迁移包口令（输入不回显）：' secret
+    [[ -n $secret ]] || tx_die '口令不能为空。'
+    local -a opts=(--no-options --homedir "$TMP/gpg" --batch --pinentry-mode loopback --passphrase-fd 3 --no-symkey-cache)
+    if [[ $purpose == export ]]; then
+        ((${#secret} >= 12)) || tx_die '请设置至少 12 字节的独立强口令。'
+        tx_read repeat '再输入一次迁移包口令：' secret
+        [[ $secret == "$repeat" ]] || tx_die '两次口令不一致。'
+        gpg "${opts[@]}" --symmetric --cipher-algo AES256 --compress-algo none \
+            --output "$TMP/migration.gpg" "$TMP/transfer.gz" 3<<<"$secret" || tx_die '加密失败，未输出迁移包。'
+    else
+        gpg "${opts[@]}" --output "$TMP/transfer.gz" --decrypt "$MOVE_FILE" 3<<<"$secret" ||
+            tx_die '解密失败，请核对口令和迁移包完整性。'
+    fi
+}
+
+tx_export_bundle() {
+    local bundle='' dest
+    case ${1:-} in
+        '') tx_packages export; bundle=$TMP ;;
+        --data-only) printf '仅导出数据。导入时需要联网下载组件。\n' ;;
+        *) tx_die '用法 3x export [--data-only]' ;;
+    esac
+    printf '正在创建在线快照，源服务器继续运行。请妥善保存口令。\n'
+    tx_move_export "$bundle" > "$TMP/transfer.gz"
+    tx_gpg export
+    install -d -m700 "$BACKUPS"
+    dest=$(mktemp -d "$BACKUPS/export-XXXXXXXXXX")
+    install -m600 "$TMP/migration.gpg" "$dest/migration.gpg"
+    printf '加密迁移包 %s/migration.gpg\n复制到新机后先运行 sudo bash install.sh --import /root/migration.gpg --plan\n' "$dest"
+}
+
+# Compare stable fields, excluding connection counters and runtime timestamps.
+tx_identity() {
+    tx_db "SELECT id,hex(username),hex(password) FROM users ORDER BY id;
+        SELECT id,hex(email),hex(sub_id),hex(uuid),hex(password),hex(auth),enable,total_gb,expiry_time FROM clients ORDER BY id;
+        SELECT client_id,inbound_id,hex(flow_override) FROM client_inbounds ORDER BY client_id,inbound_id;
+        SELECT id,hex(tag),protocol,port,enable,hex(settings),hex(stream_settings) FROM inbounds ORDER BY id;
+        SELECT id,inbound_id,hex(address),port,hex(sni),hex(host_header),hex(path),is_disabled,is_hidden FROM hosts ORDER BY id;
+        SELECT key,hex(value) FROM settings WHERE key IN ('subURI','subPath','webBasePath','subEnable') ORDER BY key;" | sha256sum
+}
+
+tx_site_hash() (
+    cd "$BASE"
+    if [[ -d www ]]; then find www -type f -print0 | sort -z | xargs -0 -r sha256sum --; fi
+    sha256sum Caddyfile node
+    head -n 4 access.txt | sha256sum
+)
+
+tx_move_probe() (
+    set -euo pipefail
+    local src=$TMP/incoming job tmpdb need free part
+    local BASE=$TMP/incoming/app PANEL=nobody PLAN=1
+    read -r job < "$src/job"
+    tmpdb=$(mktemp -d /var/tmp/tx-probe.XXXXXXXXXX)
+    trap 'rm -rf -- "$tmpdb"' EXIT
+    local STATE=$tmpdb UNITS=$tmpdb
+    mkdir -p "$tmpdb/$PANEL/$job"
+    install -m600 -o nobody "$src/state/tx-panel/$job/x-ui.db" "$tmpdb/$PANEL/$job/x-ui.db"
+    chown nobody "$tmpdb/$PANEL/$job"
+    chmod 700 "$tmpdb/$PANEL/$job"
+    printf 'Environment=XUI_DB_FOLDER=%s\n' "$tmpdb/$PANEL/$job" > "$tmpdb/$PANEL.service"
+    chmod 711 "$tmpdb" "$tmpdb/$PANEL"
+    tx_context
+    [[ $(tx_db 'PRAGMA quick_check;') == ok ]] || tx_die '快照数据库校验失败。'
+    tx_identity > "$TMP/identity"
+    tx_site_hash > "$TMP/site-hash"
+    tx_db 'SELECT id,up,down FROM inbounds ORDER BY id;' > "$TMP/counters"
+    printf '快照中的面板 %s，节点 %s，网站 %s，受管入站 %d 个。\n' "$PANEL_HOST" "$NODE" "$SITE" "${#KEYS[@]}"
+    tx_ports
+    tx_free_ports
+    if [[ $SITE != none && ! -s $BASE/www/index.html ]]; then tx_die '快照缺少网站首页。'; fi
+    if ((CERT)); then
+        openssl x509 -in "$BASE/tls/node.crt" -noout -checkend 0 >/dev/null || tx_die '节点证书缺失或已过期。'
+    fi
+    if [[ -d $BASE/payload ]]; then tx_packages verify; fi
+    for part in /opt /var/lib; do
+        need=$(du -sk "$src/state" | awk '{print $1+131072}')
+        if [[ $part == /opt ]]; then need=$((need+1048576)); fi
+        free=$(df -Pk "$part" | awk 'END {print $4}')
+        ((free >= need)) || tx_die "$part 空间不足，建议预留 $need KiB。"
+    done
+    printf '迁移预检通过，已核对组件版本、磁盘、端口、数据库和文件摘要。\n'
+)
+
+tx_move_compare() {
+    tx_identity > "$TMP/live-identity"
+    tx_site_hash > "$TMP/live-site"
+    tx_db 'SELECT id,up,down FROM inbounds ORDER BY id;' > "$TMP/live-counters"
+    cmp -s "$TMP/identity" "$TMP/live-identity" || tx_die '账号、客户、订阅或入站配置与快照不一致。'
+    cmp -s "$TMP/site-hash" "$TMP/live-site" || tx_die '面板记录、域名、Caddy 或网站内容与快照不一致。'
+    awk -F'|' 'NR==FNR {up[$1]=$2;down[$1]=$3;next}
+        !( $1 in up ) || $2+0<up[$1]+0 || $3+0<down[$1]+0 {exit 1}' "$TMP/counters" "$TMP/live-counters" ||
+        tx_die '迁移后入站流量发生回退。'
+    printf '一致性验证通过。账号、客户、订阅、节点、入站流量及网站已核对。\n'
 }
 
 tx_die() { printf '错误：%s\n' "$*" >&2; exit 1; }
@@ -965,7 +1278,7 @@ tx_welcome() {
             '     XHTTP + TLS、Hysteria2、REALITY + Vision，博客首页，ECH 关闭' \
             '  2  自定义安装   选择协议、网站、ECH 和面板凭据' \
             '  3  从旧 VPS 迁入   先迁移，校验通过后再切换 DNS' \
-            '  4  只检测系统与防火墙'
+            '  4  只检测系统与防火墙' '  5  导入加密迁移包'
     fi
     printf '  0  退出\n'
     while :; do
@@ -976,6 +1289,7 @@ tx_welcome() {
             fresh:2) return ;;
             fresh:3) MODE=migrate; return ;;
             fresh:4) tx_detect; exit 0 ;;
+            fresh:5) tx_read MOVE_FILE '迁移包绝对路径：'; [[ -n $MOVE_FILE ]] || tx_die '缺少文件路径。'; MODE=migrate; return ;;
             resume:1) MODE=resume; return ;;
             rollback:1) MODE=update; AUTO=1; return ;;
             installed:1) tx_manage check; exit 0 ;;
@@ -1326,6 +1640,7 @@ tx_deps() {
         if [[ " ${missing[*]} " != *" $pkg "* ]]; then missing+=("$pkg"); fi
     done
     if ((${#missing[@]})); then
+        if ((PLAN)); then tx_die "预检缺少依赖，请先安装 ${missing[*]}"; fi
         printf '自动安装依赖：%s\n' "${missing[*]}"
         tx_install_deps "${missing[@]}"
         hash -r
@@ -1464,8 +1779,7 @@ tx_free_ports() {
 tx_download() {
     local url=$1 output=$2 sha=$3
     printf '下载并校验 %s\n' "${url##*/}"
-    curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 \
-        --max-time 480 -o "$output" "$url"
+    tx_fetch "$url" "$output"
     printf '%s  %s\n' "$sha" "$output" | sha256sum -c - || tx_die '发布包摘要不匹配。'
 }
 
@@ -1488,8 +1802,16 @@ tx_packages() {
         printf '3X-UI、Xray、数据文件及 Caddy 摘要匹配，跳过下载。\n'
         return 0
     fi
-    tx_download "https://github.com/MHSanaei/3x-ui/releases/download/v$XUI/x-ui-linux-$arch.tar.gz" "$TMP/ui.tgz" "$xhash"
-    tx_download "https://github.com/caddyserver/caddy/releases/download/v$CADDY/caddy_${CADDY}_linux_${arch}.tar.gz" "$TMP/caddy.tgz" "$chash"
+    if [[ -d $TMP/incoming/app/payload ]]; then
+        (cd "$TMP/incoming/app/payload" && printf '%s  ui.tgz\n%s  caddy.tgz\n' "$xhash" "$chash" | sha256sum -c -) ||
+            tx_die '组件摘要或 CPU 架构不匹配，跨架构请使用 --data-only。'
+        [[ ${1:-} != verify ]] || return 0
+        mv "$TMP/incoming/app/payload/"{ui,caddy}.tgz "$TMP/"
+    else
+        tx_download "https://github.com/MHSanaei/3x-ui/releases/download/v$XUI/x-ui-linux-$arch.tar.gz" "$TMP/ui.tgz" "$xhash"
+        tx_download "https://github.com/caddyserver/caddy/releases/download/v$CADDY/caddy_${CADDY}_linux_${arch}.tar.gz" "$TMP/caddy.tgz" "$chash"
+    fi
+    [[ ${1:-} != export ]] || return 0
     mkdir "$TMP/release"
     tar -xzf "$TMP/ui.tgz" -C "$TMP" --no-same-owner x-ui/x-ui "x-ui/bin/xray-linux-$arch" \
         x-ui/bin/{geoip,geosite}{,_IR,_RU}.dat
@@ -2322,8 +2644,7 @@ tx_latest() (
     installer=$dir/install.sh
     trap 'rm -rf -- "$dir"' EXIT
     url=https://github.com/YANGuuui/3x-ui-xhttp-caddy/releases/latest/download
-    curl -qfsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 --max-time 120 \
-        "$url/SHA256SUMS" -o "$dir/sums"
+    tx_fetch "$url/SHA256SUMS" "$dir/sums"
     hash=$(awk '$2=="install.sh" {print $1}' "$dir/sums")
     [[ $hash =~ ^[a-f0-9]{64}$ ]] || tx_die '没有找到有效的发布摘要。'
     tx_download "$url/install.sh" "$installer" "$hash"
@@ -2354,7 +2675,8 @@ tx_write_script() {
             tx_rollback tx_uninstall tx_menu tx_manage tx_entry tx_reuse \
             tx_fast_update tx_apply_snapshot tx_start_services tx_free_ports \
             tx_move_export tx_move_args tx_move_pull tx_move_unpack tx_move_cancel \
-            tx_move_deploy tx_migrate tx_move_help
+            tx_move_deploy tx_migrate tx_move_help \
+            tx_http_get tx_fetch tx_doctor tx_change_domain tx_gpg tx_export_bundle tx_identity tx_site_hash tx_move_probe tx_move_compare
         printf '%s\n' 'tx_entry "$@"'
     } > "$TMP/release/install.sh"
     bash -n "$TMP/release/install.sh"
@@ -2562,6 +2884,8 @@ tx_main() {
                 if [[ $1 == --ech ]]; then ECH=1; else ECH=0; fi
                 ECH_SET=1 ;;
             --migrate) [[ $MODE == install ]] || tx_die '操作模式冲突。'; MODE=migrate ;;
+            --import) [[ $MODE == install && $# -ge 2 && ${2:-} == /* ]] || tx_die '请单独使用 --import /绝对路径。'
+                MODE=migrate MOVE_FILE=$2; shift ;;
             --from) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少旧机地址。'; MOVE_FROM=$2; shift ;;
             --ssh-port) (($# >= 2)) && [[ -n $2 ]] || tx_die '缺少端口。'; MOVE_SSH_PORT=$2; shift ;;
             --detect) [[ $MODE == install ]] || tx_die '操作模式冲突。'; MODE=detect ;;
@@ -2579,7 +2903,8 @@ tx_main() {
                     '  [--site blog|gallery|docs|custom|none] [--site-dir /path/to/public]' \
                     'bash install.sh --detect  # 只读检测系统、包管理器和防火墙' \
                     'bash install.sh --update [--auto] [--protocols 1,2,9] [--site docs] [--ech|--no-ech] [--plan]' \
-                    'bash install.sh --migrate [--from 用户名@旧机IP] [--ssh-port 22]' \
+                    'bash install.sh --migrate [--from 用户名@旧机IP] [--ssh-port 22] [--plan]' \
+                    'bash install.sh --import /root/migration.gpg [--plan]' \
                     'bash /opt/3x-caddy/install.sh --resume' \
                     '安装后运行 sudo 3x 或 sudo 3x help'
                 return 0 ;;
@@ -2588,8 +2913,9 @@ tx_main() {
         shift
     done
     if [[ $MODE == migrate ]]; then
-        [[ -z $SELECTION && -z $PANEL_HOST && -z $NODE && -z $SITE_DIR && $SITE_SET == 0 && $ECH_SET == 0 && $AUTO == 0 && $PLAN == 0 ]] ||
-            tx_die '迁移沿用原配置，仅接受 --from 和 --ssh-port。'
+        [[ -z $SELECTION && -z $PANEL_HOST && -z $NODE && -z $SITE_DIR && $SITE_SET == 0 && $ECH_SET == 0 && $AUTO == 0 ]] ||
+            tx_die '迁移沿用原配置，不接受安装选项。'
+        [[ -z $MOVE_FILE || ( -z $MOVE_FROM && -z $MOVE_SSH_PORT ) ]] || tx_die '离线导入不能与 SSH 参数混用。'
     elif [[ -n $MOVE_FROM || -n $MOVE_SSH_PORT ]]; then
         tx_die '--from 和 --ssh-port 仅用于 --migrate。'
     fi
@@ -2612,7 +2938,8 @@ tx_main() {
                 if [[ -r /etc/os-release || -r /usr/lib/os-release ]]; then tx_detect; fi
                 MODE=plan; tx_questions; return 0 ;;
             update) AUTO=1 ;;
-            *) tx_die '--plan 仅支持安装或升级。' ;;
+            migrate) ;;
+            *) tx_die '--plan 仅支持安装、迁移或升级。' ;;
         esac
     fi
     if [[ $MODE == update && -n $PANEL_HOST ]]; then tx_die '升级保留已有域名，请勿传入 --domains。'; fi
@@ -2643,7 +2970,9 @@ tx_main() {
         migrate)
             tx_check_clean
             printf '\n[1/4] 确认迁移来源和目标机环境\n'
-            tx_move_args "$MOVE_FROM" "$MOVE_SSH_PORT" ;;
+            if [[ -n $MOVE_FILE ]]; then
+                [[ $MOVE_FILE == /* && -f $MOVE_FILE && -s $MOVE_FILE && ! -L $MOVE_FILE ]] || tx_die '需要有效的迁移包绝对路径。'
+            else tx_move_args "$MOVE_FROM" "$MOVE_SSH_PORT"; fi ;;
         resume)
             [[ -f $BASE/pending && ! -e $BASE/access.txt ]] || tx_die '没有待恢复的安装。已安装请用 sudo 3x。' ;;
     esac

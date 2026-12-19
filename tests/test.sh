@@ -21,6 +21,31 @@ tx_domain panel.example.com
     if bash install.sh --from host --plan 2>/dev/null; then exit 1; fi
 )
 echo 'Migration arguments and conflicting flags OK'
+(
+    if bash install.sh --import relative --plan 2>/dev/null; then exit 1; fi
+    if bash install.sh --import /file --from host --plan 2>/dev/null; then exit 1; fi
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    sleep() { :; }
+    curl() {
+        local out
+        while [[ $1 != -o ]]; do shift; done
+        out=$2
+        case $3 in
+            https://api.github.com/repos/MHSanaei/3x-ui/releases/tags/v1)
+                echo '{"assets":[{"name":"ui.tgz","id":123}]}' > "$out" ;;
+            https://api.github.com/repos/MHSanaei/3x-ui/releases/assets/123|https://api.github.com/repos/YANGuuui/3x-ui-xhttp-caddy/contents/sites/blog/index.html?ref=*)
+                echo OK > "$out" ;;
+            *) echo fail >> "$tmp/retries"; echo partial > "$out"; return 1 ;;
+        esac
+    }
+    digest=$(echo OK | sha256sum | cut -d' ' -f1)
+    tx_download https://github.com/MHSanaei/3x-ui/releases/download/v1/ui.tgz "$tmp/ui" "$digest"
+    [[ $(wc -l < "$tmp/retries") -eq 3 ]]
+    tx_download https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/1570769b2b06ce943c45294f08b5d3aa4cf2557a/sites/blog/index.html "$tmp/html" "$digest"
+    if (tx_download https://github.com/MHSanaei/3x-ui/releases/download/v1/ui.tgz "$tmp/bad" "0${digest:1}1") 2>/dev/null; then exit 1; fi
+)
+echo 'Official fallback, retries and rejection of invalid digests OK'
 for host in 'bad' '1.2.3.4' 'p..example.com' 'https://panel.test' 'p.example.com:443' 'a;touch.test'; do
     if tx_domain "$host"; then exit 1; fi
 done
