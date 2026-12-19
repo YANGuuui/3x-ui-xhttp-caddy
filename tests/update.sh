@@ -191,6 +191,12 @@ check
 cmp "$base/www/index.html" sites/docs/index.html
 "$manager" check
 "$manager" service stop <<< STOP
+if "$manager" doctor > "$lab/diagnosis" 2>&1; then exit 1; fi
+grep -q 'TCP 443 没有监听' "$lab/diagnosis"
+grep -q 'UDP 8443 没有监听' "$lab/diagnosis"
+grep -q 'tx-caddy 未运行' "$lab/diagnosis"
+grep -q 'TLS .*验证失败' "$lab/diagnosis"
+grep -q '订阅请求失败' "$lab/diagnosis"
 "$manager" service start
 sleep 3
 "$manager" check
@@ -274,7 +280,8 @@ cmp "$base/access.txt" "$lab/pre-move"
 "$manager" doctor
 "$manager" domain panel web.example.com --plan
 cmp "$base/access.txt" "$lab/pre-move"
-sed '/^    tx_update_selection$/a\    tx_die "simulated switch error"' "$base/install.sh" > "$lab/switch-error"
+sed '/^    tx_update_selection;$/a\    tx_die "simulated switch error"' "$base/install.sh" > "$lab/switch-error"
+grep -q 'simulated switch error' "$lab/switch-error"
 if bash "$lab/switch-error" domain panel web.example.com <<< CHANGE > "$lab/sw-log" 2>&1; then exit 1; fi
 if ! grep -q 'simulated switch error' "$lab/sw-log"; then tail -n 8 "$lab/sw-log"; exit 1; fi
 cmp "$base/access.txt" "$lab/pre-move"
@@ -286,7 +293,7 @@ head -n 3 "$base/access.txt" > "$lab/new-panel"
 "$manager" domain node next.example.com <<< CHANGE
 cmp <(head -n 3 "$base/access.txt") "$lab/new-panel"
 cmp <(sed -n '4p' "$base/access.txt") <(sed -n '4s/node.example.com/next.example.com/p' "$lab/pre-move")
-[[ $(sqlite3 "$db" "SELECT count(*) FROM hosts WHERE address='node.example.com';") == 0 ]]
+[[ $(sql "SELECT count(*) FROM hosts WHERE address='node.example.com';") == 0 ]]
 "$manager" doctor
 echo 'Offline deployment without downloads, domain rollback and independent changes OK'
 "$manager" uninstall <<< UNINSTALL

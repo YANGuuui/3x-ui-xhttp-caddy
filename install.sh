@@ -981,10 +981,10 @@ tx_export_bundle() {
 # Compare stable fields, excluding connection counters and runtime timestamps.
 tx_identity() {
     tx_db "SELECT id,hex(username),hex(password) FROM users ORDER BY id;
-        SELECT id,hex(email),hex(sub_id),hex(uuid),hex(password),hex(auth),enable,total_gb,expiry_time FROM clients ORDER BY id;
+        SELECT id,hex(email),hex(sub_id),hex(uuid),hex(password),hex(auth),hex(flow),hex(secret),limit_ip,limit_hwid,enable,total_gb,expiry_time FROM clients ORDER BY id;
         SELECT client_id,inbound_id,hex(flow_override) FROM client_inbounds ORDER BY client_id,inbound_id;
-        SELECT id,hex(tag),protocol,port,enable,hex(settings),hex(stream_settings) FROM inbounds ORDER BY id;
-        SELECT id,inbound_id,hex(address),port,hex(sni),hex(host_header),hex(path),is_disabled,is_hidden FROM hosts ORDER BY id;
+        SELECT id,hex(tag),protocol,port,enable,exclude_from_sub,total,expiry_time,hex(settings),hex(stream_settings) FROM inbounds ORDER BY id;
+        SELECT id,inbound_id,hex(address),port,hex(sni),hex(snis),hex(ech_config_list),hex(host_header),hex(path),is_disabled,is_hidden FROM hosts ORDER BY id;
         SELECT key,hex(value) FROM settings WHERE key IN ('subURI','subPath','webBasePath','subEnable') ORDER BY key;" | sha256sum
 }
 
@@ -1013,7 +1013,7 @@ tx_move_probe() (
     [[ $(tx_db 'PRAGMA quick_check;') == ok ]] || tx_die '快照数据库校验失败。'
     tx_identity > "$TMP/identity"
     tx_site_hash > "$TMP/site-hash"
-    tx_db 'SELECT id,up,down FROM inbounds ORDER BY id;' > "$TMP/counters"
+    tx_db "SELECT 'i'||id,up,down FROM inbounds UNION ALL SELECT 'c'||id,up,down FROM client_traffics ORDER BY 1;" > "$TMP/counters"
     printf '快照中的面板 %s，节点 %s，网站 %s，受管入站 %d 个。\n' "$PANEL_HOST" "$NODE" "$SITE" "${#KEYS[@]}"
     tx_ports
     tx_free_ports
@@ -1034,12 +1034,18 @@ tx_move_probe() (
 tx_move_compare() {
     tx_identity > "$TMP/live-identity"
     tx_site_hash > "$TMP/live-site"
-    tx_db 'SELECT id,up,down FROM inbounds ORDER BY id;' > "$TMP/live-counters"
+    tx_db "SELECT 'i'||id,up,down FROM inbounds UNION ALL SELECT 'c'||id,up,down FROM client_traffics ORDER BY 1;" > "$TMP/live-counters"
     cmp -s "$TMP/identity" "$TMP/live-identity" || tx_die '账号、客户、订阅或入站配置与快照不一致。'
     cmp -s "$TMP/site-hash" "$TMP/live-site" || tx_die '面板记录、域名、Caddy 或网站内容与快照不一致。'
-    awk -F'|' 'NR==FNR {up[$1]=$2;down[$1]=$3;next}
-        !( $1 in up ) || $2+0<up[$1]+0 || $3+0<down[$1]+0 {exit 1}' "$TMP/counters" "$TMP/live-counters" ||
-        tx_die '迁移后入站流量发生回退。'
+    awk -F'|' '
+        function lower(a,b) {return length(a)!=length(b) ? length(a)<length(b) : "x" a < "x" b}
+        NR==FNR {up[$1]=$2;down[$1]=$3;next}
+        ($1 in up) {
+            if (lower($2,up[$1]) || lower($3,down[$1])) exit 1
+            delete up[$1]
+        }
+        END {for (key in up) exit 1}' "$TMP/counters" "$TMP/live-counters" ||
+        tx_die '迁移后入站或客户流量记录缺失或发生回退。'
     printf '一致性验证通过。账号、客户、订阅、节点、入站流量及网站已核对。\n'
 }
 

@@ -43,7 +43,7 @@ echo 'Migration arguments and conflicting flags OK'
     tx_download https://github.com/MHSanaei/3x-ui/releases/download/v1/ui.tgz "$tmp/ui" "$digest"
     [[ $(wc -l < "$tmp/retries") -eq 3 ]]
     tx_download https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/1570769b2b06ce943c45294f08b5d3aa4cf2557a/sites/blog/index.html "$tmp/html" "$digest"
-    if (tx_download https://github.com/MHSanaei/3x-ui/releases/download/v1/ui.tgz "$tmp/bad" "0${digest:1}1") 2>/dev/null; then exit 1; fi
+    if (tx_download https://github.com/MHSanaei/3x-ui/releases/download/v1/ui.tgz "$tmp/bad" "$(printf '%064d' 0)") 2>/dev/null; then exit 1; fi
 )
 echo 'Official fallback, retries and rejection of invalid digests OK'
 for host in 'bad' '1.2.3.4' 'p..example.com' 'https://panel.test' 'p.example.com:443' 'a;touch.test'; do

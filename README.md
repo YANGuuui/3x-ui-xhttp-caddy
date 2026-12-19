@@ -1,4 +1,4 @@
-# 3X-UI + XHTTP + Caddy 一键配置 · v2.2 安装引导
+# 3X-UI + XHTTP + Caddy 一键配置 · v2.3 域名管理与迁移
 
 [![Linux 测试](https://github.com/YANGuuui/3x-ui-xhttp-caddy/actions/workflows/test.yml/badge.svg)](https://github.com/YANGuuui/3x-ui-xhttp-caddy/actions/workflows/test.yml)
 
@@ -7,6 +7,8 @@
 默认在**节点域名首页**部署「山邮」个人博客。也可选择摄影画廊、交互式 CSS 手册、自定义静态目录或关闭网站。[查看网站预览和安装参数](#选择网站)
 
 适用于 Debian、Ubuntu、Rocky Linux、AlmaLinux、CentOS Stream、Fedora、Arch Linux 和 Armbian。单文件 Bash 脚本自动识别系统、包管理器和主机防火墙，无需 Python 或 Docker。[查看兼容性和检测命令](#系统兼容性)
+
+[单独更换域名](#单独更换域名) · [故障诊断](#故障诊断) · [离线迁移](#离线迁移) · [迁移预检](#迁移预检)
 
 **更换服务器？** [在新 VPS 上一键迁移](#更换-vps-一键迁移)，保留账号、订阅、节点和网站。
 
@@ -37,6 +39,14 @@
 curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/install.sh | bash -s -- --auto
 ```
 
+**下载不稳定时**，以下入口固定为 v2.3.0。它先尝试 GitHub Releases，再尝试同一版本的原始文件，核对脚本 SHA-256 后再运行。去掉末尾的 `--auto` 可打开引导菜单。
+
+```bash
+bash -c 'set -e; f=$(mktemp); trap "rm -f -- \"$f\"" EXIT; curl -qfsSL --proto "=https" --retry 2 --connect-timeout 12 --max-time 90 https://github.com/YANGuuui/3x-ui-xhttp-caddy/releases/download/v2.3.0/install.sh -o "$f" || curl -qfsSL --proto "=https" --retry 2 --connect-timeout 12 --max-time 90 https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/v2.3.0/install.sh -o "$f"; echo "4be50270abb56bb2759ed562f944d93a235ca34dd345a40963d1702692c46a5d  $f" | sha256sum -c -; bash "$f" --auto'
+```
+
+脚本启动后，组件包、内置网站资源及新版管理器的更新文件会先尝试主地址，最多 3 次，再切换到 GitHub 官方 API，最多 3 次。两条路径均需 HTTPS，校验不通过就停止。两条路径都可能受 GitHub 网络故障或 API 限额影响。旧版管理器升级时仍使用旧下载逻辑，遇到失败可将上面命令末尾的 `--auto` 换成 `--update --auto`。
+
 **引导菜单**适合想自选配置、更换 VPS 或继续上次安装的用户。每次运行先判断当前安装状态。
 
 ```bash
@@ -45,7 +55,7 @@ curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/ins
 
 | 当前状态 | 引导菜单会提供什么 |
 | --- | --- |
-| 空白服务器 | `1` 快速安装（回车默认）、`2` 自定义安装、`3` 从旧机迁入、`4` 只检测系统与防火墙 |
+| 空白服务器 | `1` 快速安装（回车默认）、`2` 自定义安装、`3` 从旧机迁入、`4` 只检测系统与防火墙、`5` 导入加密迁移包 |
 | 已安装 | `1` 健康检查、`2` 预览升级、`3` 升级或重新配置、`4` 打开已安装的管理菜单 |
 | 首次安装中断 | 有可恢复的记录时，输入 `1` 继续，沿用之前的设置 |
 | 升级中断 | 输入 `1` 先恢复原服务，确认状态后可重新升级 |
@@ -107,6 +117,9 @@ sudo 3x
 | 显示订阅二维码 | `sudo 3x qr` |
 | 显示第一条节点链接的二维码 | `sudo 3x qr 1`，序号以 `3x links` 为准，可能与协议编号不同 |
 | 重新选择协议、网站或 ECH | `sudo 3x configure`，使用本机版本，回车沿用原选项 |
+| 定位故障 | `sudo 3x doctor` |
+| 更换单个域名 | `sudo 3x domain`，按提示选择面板或节点 |
+| 导出加密迁移包 | `sudo 3x export`，可加 `--data-only` |
 | 运行健康检查 | `sudo 3x check` |
 | 检查证书、ECH 并刷新本地链接 | `sudo 3x sync` |
 | 检查最新稳定版和变更计划 | `sudo 3x preview` |
@@ -123,6 +136,37 @@ sudo 3x
 `3x check` 检查本机 DNS 能否解析、服务状态、端口监听、数据库完整性、两个域名的源站 TLS、网站内容、面板登录页、原订阅及本地链接。按需检查证书同步、ECH 公开配置和定时器。有异常时返回非零退出码。它通过回环地址请求源站，无法验证公网防火墙、CDN 登录、外部客户端 ECH 握手或代理出口。请再用外部网络测试。
 
 服务停止需要输入 `STOP`。它也会暂停证书同步定时器，启动会按配置重新开启。停止和重启都会中断现有连接。原始日志可按[维护与排错](#维护与排错)查看，公开分享前请自行脱敏。
+
+## 单独更换域名
+
+先把**新域名**的 A 和可用的 AAAA 记录指向当前服务器，签发证书时建议选「仅 DNS」。保留旧记录直到验证完成。升级到 v2.3 后运行 `sudo 3x domain` 或用菜单 16。也可从以下命令中选择一项，将示例域名换成实际值。
+
+```bash
+sudo 3x domain panel new-panel.example.com --plan
+sudo 3x domain node new-node.example.com --plan
+```
+
+`--plan` 核对现有记录、Caddy 站点和新域名解析，展示影响范围。确认解析地址正确后，去掉 `--plan` 再执行，输入大写 `CHANGE`。脚本备份后短暂停服，等待本机 HTTPS 验证通过，再检查面板、端口和订阅。证书签发与验证可能耗时约 5 分钟。切换失败会尝试恢复原服务。脚本不会改动 DNS。
+
+| 更换项 | 切换后要做什么 |
+| --- | --- |
+| 面板 | 使用新面板域名和原路径登录。账号、密码和订阅网址保留。开启 ECH 的用户请刷新订阅以获取新的公开配置。 |
+| 节点 | 网站、订阅和受管节点地址一起变化。面板保持不变。运行 `sudo 3x info` 获取新网址，在客户端替换订阅地址，重新导入单独保存的链接。订阅标识、路径及节点密钥保留。 |
+
+旧域名不会自动跳转。手动添加的入站、额外的主机记录和网页里的绝对网址请自行核对。切换完成后运行 `sudo 3x doctor`，并从外网验证。
+
+## 故障诊断
+
+运行 `sudo 3x doctor` 或打开菜单 18。命令只检查并给出建议，不会重启服务、开放端口或修改解析。检测到异常会返回非零状态。
+
+| 检查项 | 如何理解结果 |
+| --- | --- |
+| 服务和端口 | 列出缺失的 TCP、UDP 监听、对应服务及日志查询方法。仅回环监听的管理端口不要对公网开放。 |
+| DNS | 分别检查两个域名的系统解析。地址与本机接口不符时会提示，CDN、NAT 也会产生这种情况。 |
+| 证书 | 检查源站 TLS、7 天内到期提醒、UDP 证书与私钥、同步定时器。 |
+| 订阅 | 区分无响应、HTTP 权限或路径错误、上游错误、内容解码失败、缺失协议、ECH 配置及本地缓存差异。 |
+
+已有服务异常时仍可用 `sudo 3x logs` 查看摘要。分享日志前请遮盖凭据、订阅路径和节点链接。
 
 ## 系统兼容性
 
@@ -163,12 +207,43 @@ curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/ins
 
 ### 迁移前
 
-- 旧机使用本项目 v2.0 或更高版本，安装已完成，两个域名的源站证书有效。v2.1.0 支持源组件为 3X-UI 3.12.0、Caddy 2.11.9 的安装。v2.0.0 用户可以直接迁移。旧机无需预装迁移工具。
+- 旧机使用本项目 v2.0 或更高版本，安装已完成，两个域名的源站证书有效。v2.3.0 支持源组件为 3X-UI 3.12.0、Caddy 2.11.9 的安装。v2.0.0 用户可以直接迁移。SSH 迁移时旧机无需预装迁移工具。
 - 新机需满足[系统要求](#系统兼容性)，且没有已有的 3X-UI、Caddy 或本项目安装。先按原协议放行相应端口，保持 SSH 可用。两端要有足够的临时空间，旧机使用 `/var/tmp`，新机使用 `/opt` 和 `/var/lib`。
-- 新机必须能通过 SSH 登录旧机，支持 root 或能通过 `sudo -n` 执行 Bash 的用户。可使用 SSH 密钥或旧机已允许的密码认证。请通过云控制台等可信渠道核对旧机 SSH 主机密钥指纹。只在你信任的两台主机之间迁移。
+- 选择 SSH 迁移时，新机必须能通过 SSH 登录旧机，支持 root 或能通过 `sudo -n` 执行 Bash 的用户。可使用 SSH 密钥或旧机已允许的密码认证。请通过云控制台等可信渠道核对旧机 SSH 主机密钥指纹。只在你信任的两台主机之间迁移。
 - 建议先在旧机执行 `sudo 3x check`，必要时用 `sudo 3x backup` 留一份备份。迁移期间暂停面板管理、网站编辑和升级操作。
 
-### 在新机执行
+### 迁移预检
+
+SSH 迁移和加密包导入都会在部署前自动预检。想先检查一次，可在空白新机运行以下任意一条命令。请使用本项目发布的 [install.sh](https://github.com/YANGuuui/3x-ui-xhttp-caddy/releases/latest/download/install.sh)。
+
+```bash
+sudo bash install.sh --migrate --from root@192.0.2.10 --ssh-port 2222 --plan
+sudo bash install.sh --import /root/migration.gpg --plan
+```
+
+预检会接收完整快照或解密文件，使用临时目录核对清单摘要、组件版本、数据库、受管入站、网站、磁盘和端口。随包组件还会校验架构对应的 SHA-256。预检不安装缺失依赖、不部署服务、不修改 DNS。缺依赖时按提示补齐再试。正式 SSH 迁移会重新取快照。
+
+### 离线迁移
+
+两台 VPS 无需互相登录。旧机先升级到 v2.3，然后运行以下命令。
+
+```bash
+sudo 3x export
+```
+
+按提示两次输入独立强口令，至少 12 字节。GnuPG 以 AES-256 加密，输出文件位于 `/var/backups/3x-caddy/export-*/migration.gpg`。包内含密码记录、私钥和订阅，口令请分开保管。只导入自己从可信服务器导出的文件。迁移完成后妥善保管或删除临时副本。
+
+将加密包和同一发布版的 `install.sh` 安全复制到新机，例如放在 `/root`。在新机运行以下命令，输入导出口令。
+
+```bash
+sudo bash /root/install.sh --import /root/migration.gpg
+```
+
+- **同架构**默认在旧机联网下载并校验 3X-UI 和 Caddy 组件，随数据一起打包。新机已备齐系统依赖、GnuPG、CA 信任库，且源站证书仍有效时，导入无需访问 GitHub。系统依赖不在包中，完全断网前请通过预检确认环境。
+- **跨架构或旧机无法访问 GitHub** 可用 `sudo 3x export --data-only`。此模式只带数据，新机需要联网获取对应架构的组件。缺少 GnuPG 时，正式操作会尝试使用系统包管理器安装。
+- 部署后比对面板账号和密码记录、客户身份及额度、入站设置、主机地址、订阅信息、Caddyfile 和网站文件，并检查客户和入站流量没有回退。校验失败会尝试清理本次创建的服务。请等到显示迁移完成后再[切换 DNS](#确认结果并切换-dns)。
+
+### SSH 在新机执行
 
 以 root 身份运行，输入旧机 IP 或 `用户名@IP`，再输入旧机 SSH 端口（默认 22）。首次连接按 SSH 提示核对主机指纹。如使用密码登录，在 SSH 提示时输入，命令行中不要填写密码。
 
@@ -188,8 +263,8 @@ curl -fsSL https://raw.githubusercontent.com/YANGuuui/3x-ui-xhttp-caddy/main/ins
 | --- | --- |
 | 账号、密码、双重验证、面板与订阅路径、所有客户、流量和额度 | 使用 SQLite 在线快照复制完整面板数据库，沿用实际登录凭据，包括手动改过的密码 |
 | 节点、密钥和网站 | 保留入站、UUID、REALITY 密钥、传输路径、Caddyfile、已部署的网站文件及手动修改 |
-| TLS、ECH | 复制 Caddy 数据、证书、私钥和 ECH 配置，经 SSH 加密传输。请保护好两台服务器 |
-| 安装程序和系统服务 | 按目标 CPU 架构重新下载并校验组件，用新机服务账号重建文件权限、程序链接和 systemd 单元 |
+| TLS、ECH | 复制 Caddy 数据、证书、私钥和 ECH 配置，通过 SSH 或加密包传输。请保护好两台服务器 |
+| 安装程序和系统服务 | 校验随包组件或按目标 CPU 架构下载并校验组件，用新机服务账号重建文件权限、程序链接和 systemd 单元 |
 | 不在迁移范围内 | 历史备份目录、系统账号、SSH 密钥、防火墙、云安全组、DNS、系统日志及项目目录外的自定义文件。硬编码旧 IP 的手动配置请自行核对 |
 
 ### 确认结果并切换 DNS
@@ -460,7 +535,7 @@ sudo bash /opt/3x-caddy/install.sh --resume
 
 Armbian 测试从 [Orange Pi 5 官方镜像所在的 Armbian 发布页](https://github.com/armbian/os/releases/tag/26.8.0-trunk.400) 下载最小镜像并核对 SHA-256，在 ARM64 运行器上提取并测试其 Debian 用户空间。未启动板载内核，未验证实体开发板的固件、网卡或 NAT。
 
-一次性 Ubuntu 虚拟机先以 3X-UI 3.11.0 和 Caddy 2.11.8 安装 XHTTP、Hysteria2 并修改面板凭据，再升级到 3.12.0 和 2.11.9，验证原账号、订阅和入站保留。随后测试 TUIC 增减、九种协议、脚本单独更新、ECH 轮换、手动编辑网站、备份损坏拒绝、手动恢复、自动回滚、强制中断恢复和完整卸载。迁移测试用临时 SSH 密钥通过本机回环导出，再将同一份数据导入清空后的测试环境，比对账号、完整链接、证书、ECH 及网站，另测损坏传输和部署失败后的清理。卸载后用两个域名全新安装 v2，再检查菜单和健康状态。此测试仅供隔离的 CI 运行，会更改服务和删除测试数据。
+一次性 Ubuntu 虚拟机先以 3X-UI 3.11.0 和 Caddy 2.11.8 安装 XHTTP、Hysteria2 并修改面板凭据，再升级到 3.12.0 和 2.11.9，验证原账号、订阅和入站保留。随后测试 TUIC 增减、九种协议、脚本单独更新、ECH 轮换、手动编辑网站、备份损坏拒绝、手动恢复、自动回滚、强制中断恢复和完整卸载。迁移测试用临时 SSH 密钥通过本机回环导出，再将同一份数据导入清空后的测试环境，比对账号、完整链接、证书、ECH 及网站，另测损坏传输和部署失败后的清理。另测 SSH 与加密包预检、错误口令、禁止组件下载的恢复、迁移后文件不一致、服务停止时的故障诊断、切换中断回滚及分别更换面板和节点域名。域名测试使用本机解析和测试证书。卸载后用两个域名全新安装 v2，再检查菜单和健康状态。此测试仅供隔离的 CI 运行，会更改服务和删除测试数据。
 
 安装器固定使用 [3X-UI v3.12.0](https://github.com/MHSanaei/3x-ui/releases/tag/v3.12.0) 和 [Caddy v2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9)，按 CPU 架构校验官方发布包的 SHA-256。安装器通过 CLI 初始化空数据库，写入 bcrypt 密码哈希及本机订阅配置，再调用面板 API 创建入站、外部地址和客户端。分享链接来自面板生成的订阅。
 
