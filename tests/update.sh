@@ -205,8 +205,7 @@ grep -q '不会覆盖' "$lab/refusal"
 (
     source ./install.sh
     tx_init
-    keys=$lab/ssh
-    mkdir -m700 "$keys"
+    keys=$(mktemp -d /root/tx-ci-keys.XXXXXXXXXX)
     ssh-keygen -q -t ed25519 -N '' -f "$keys/host"
     ssh-keygen -q -t ed25519 -N '' -f "$keys/client"
     printf '[127.0.0.1]:42022 %s\n' "$(cat "$keys/host.pub")" > "$keys/known"
@@ -217,11 +216,14 @@ grep -q '不会覆盖' "$lab/refusal"
         -o PasswordAuthentication=no -o AuthenticationMethods=publickey -o PermitRootLogin=prohibit-password \
         -E "$keys/log" &
     daemon=$!
-    trap 'kill "$daemon" 2>/dev/null || :' EXIT
+    trap 'kill "$daemon" 2>/dev/null || :; rm -rf -- "$keys"' EXIT
     for _ in {1..30}; do [[ -s $keys/pid ]] && break; sleep 0.2; done
     ssh() { command ssh -F /dev/null -o BatchMode=yes -o UserKnownHostsFile="$keys/known" -i "$keys/client" "$@"; }
     tx_move_args root@127.0.0.1 42022
-    tx_move_pull > "$lab/transfer.gz"
+    if ! tx_move_pull > "$lab/transfer.gz"; then
+        tail -n 5 "$keys/log" | sed -E 's/[A-Za-z0-9+\/=]{22,}/.../g' >&2
+        exit 1
+    fi
     gzip -t "$lab/transfer.gz"
     echo 'Online export over authenticated SSH OK'
 )
