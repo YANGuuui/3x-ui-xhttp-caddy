@@ -428,7 +428,12 @@ tx_manage() {
     case $op in
         status) tx_status ;;
         check) tx_health ;;
-        sync) read -r NODE < "$BASE/node"; tx_renew; tx_refresh_links; printf '证书、ECH 与链接已检查并同步。\n' ;;
+        sync)
+            read -r NODE < "$BASE/node"
+            tx_renew
+            tx_refresh_links
+            if systemctl is-failed --quiet tx-cert.service; then systemctl reset-failed tx-cert.service; fi
+            printf '证书、ECH 与链接已检查并同步。\n' ;;
         info) printf '仅在私密终端查看，初始密码可能已修改。\n'; head -n 4 "$BASE/access.txt" ;;
         links) tx_refresh_links; cat -n "$TMP/links" ;;
         qr) tx_qr "${arg:-0}" ;;
@@ -1287,13 +1292,16 @@ UNIT
 Description=Check Caddy node certificate every hour
 
 [Timer]
-OnBootSec=3min
+OnActiveSec=3min
 OnUnitActiveSec=1h
 RandomizedDelaySec=2min
 
 [Install]
 WantedBy=timers.target
 TIMER
+    if systemctl is-failed --quiet tx-cert.service; then
+        systemctl reset-failed tx-cert.service
+    fi
     install -m644 "$TMP/sync.service" "$UNITS/tx-cert.service"
     install -m644 "$TMP/sync.timer" "$UNITS/tx-cert.timer"
     systemctl daemon-reload
@@ -1798,6 +1806,10 @@ tx_update() {
     (( ! PLAN )) || return 0
     tx_update_stage
     if tx_fast_update; then
+        if ((CERT || ECH)) && grep -qs '^OnBootSec=3min$' "$UNITS/tx-cert.timer"; then
+            tx_timer
+            systemctl restart tx-cert.timer
+        fi
         if cmp -s "$TMP/release/install.sh" "$BASE/install.sh"; then
             printf '已是最新版，配置未变化，未重启服务。\n'
         else
@@ -2115,7 +2127,11 @@ tx_main() {
     if [[ $MODE == install ]]; then tx_check_clean; fi
     if [[ $MODE != sync ]]; then tx_deps; fi
     exec 9>/run/3x-caddy.lock
-    flock -n 9 || tx_die '另一个安装或证书同步任务正在运行。'
+    if [[ $MODE == sync ]]; then
+        flock -w 30 9 || tx_die '管理任务仍在运行，请稍后用 3x sync 重试。'
+    else
+        flock -n 9 || tx_die '另一个安装或证书同步任务正在运行。'
+    fi
     if [[ $MODE == sync ]]; then
         TMP=$(mktemp -d /run/tx-setup.XXXXXXXXXX)
         read -r NODE < "$BASE/node"

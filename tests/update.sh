@@ -10,10 +10,12 @@ chmod 755 "$lab"
 base=/opt/3x-caddy
 cleanup() {
     if [[ $? != 0 ]]; then
+        systemctl show tx-cert.timer tx-cert.service -p ActiveState -p Result -p ExecMainStatus || :
         journalctl -u tx-caddy -n 100 --no-pager -o cat | grep -iE 'fail|error|permission' | tail -n 5 |
             sed -E 's/[a-zA-Z0-9_-]{18,}/.../g' || :
     fi
     systemctl stop tx-cert.timer tx-cert.service tx-panel tx-caddy 2>/dev/null || :
+    systemctl unset-environment SSL_CERT_FILE CURL_CA_BUNDLE || :
 }
 trap cleanup EXIT
 trap 'echo "update test failed at line $LINENO" >&2' ERR
@@ -29,6 +31,8 @@ openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
     -addext 'subjectAltName=DNS:node.example.com,DNS:panel.example.com'
 cat /etc/ssl/certs/ca-certificates.crt "$lab/node.crt" > "$lab/bundle.pem"
 export CURL_CA_BUNDLE="$lab/bundle.pem" SSL_CERT_FILE="$lab/bundle.pem"
+# systemd does not inherit the test shell's private CA bundle.
+systemctl set-environment SSL_CERT_FILE="$lab/bundle.pem" CURL_CA_BUNDLE="$lab/bundle.pem"
 # Use local TLS material, a cache for verified packages and the real systemd services.
 for script in "$lab/original" install.sh; do
     sed -e 's/local k=\$1 bind=\x24{2:-}/local k=$1 bind=127.0.0.1/' \
@@ -130,7 +134,8 @@ done
 cp "$base/access.txt" "$lab/pre-rotation"
 systemctl start tx-caddy
 sleep 2
-bash "$base/install.sh" --sync-cert
+grep -q '^OnActiveSec=3min$' /etc/systemd/system/tx-cert.timer
+systemctl start tx-cert.service
 ! cmp -s "$lab/pre-rotation" "$base/access.txt" || exit 1
 "$manager" check
 "$manager" sync
